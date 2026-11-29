@@ -107,6 +107,9 @@ async def test_remote_denial_is_cached(clock: list[float]) -> None:
     assert store.calls == 1
     assert not await limiter.allow("route", "ip", 3)
     assert store.calls == 1
+    snapshot = limiter.snapshot("route", "ip", 3, 60)
+    assert snapshot is not None
+    assert (snapshot.limit, snapshot.remaining, snapshot.reset) == (3, 0, 60)
     await limiter.close()
 
 
@@ -180,6 +183,109 @@ async def test_reused_decorator_and_unknown_address() -> None:
 
 
 @pytest.mark.asyncio
+async def test_advisory_headers_preserve_responses_and_enforcement(clock: list[float]) -> None:
+    from api import AsyncBaseApi, rate_limit
+
+    class Handler(AsyncBaseApi):
+        ROUTES = ()
+
+        @rate_limit(2)
+        async def endpoint(self) -> tuple[str, int]:
+            return "unchanged", 202
+
+    limiter = AsyncRateLimiter("redis://test", client=RedisStore())
+    await limiter.start()
+    handler = object.__new__(Handler)
+    handler.limiter = limiter
+    app = Quart(__name__)
+    app.add_url_rule("/test", view_func=handler.endpoint)
+    client = app.test_client()
+    try:
+        response = await client.get("/test")
+        assert response.status_code == 202
+        assert await response.get_data(as_text=True) == "unchanged"
+        assert response.headers["X-RateLimit-Limit"] == "2"
+        assert response.headers["X-RateLimit-Remaining"] == "1"
+        assert response.headers["X-RateLimit-Reset"] == "60"
+        assert response.headers["X-RateLimit-Scope"] == "route"
+        clock[0] = 0.5
+        response = await client.get("/test")
+        assert response.status_code == 202
+        assert response.headers["X-RateLimit-Remaining"] == "0"
+        response = await client.get("/test")
+        assert response.status_code == 429
+        assert response.headers["Retry-After"] == "60"
+        assert response.headers["X-RateLimit-Reset"] == "60"
+        clock[0] = 60
+        response = await client.get("/test")
+        assert response.status_code == 202
+        assert response.headers["X-RateLimit-Remaining"] == "1"
+    finally:
+        await limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_header_snapshot_failure_does_not_change_enforcement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api import AsyncBaseApi, rate_limit
+
+    class Handler(AsyncBaseApi):
+        ROUTES = ()
+
+        @rate_limit(1)
+        async def endpoint(self) -> str:
+            return "ok"
+
+    def broken_snapshot(*args: object) -> None:
+        raise RuntimeError("unavailable")
+
+    limiter = AsyncRateLimiter("redis://test", client=RedisStore())
+    await limiter.start()
+    monkeypatch.setattr(limiter, "snapshot", broken_snapshot)
+    handler = object.__new__(Handler)
+    handler.limiter = limiter
+    app = Quart(__name__)
+    app.add_url_rule("/test", view_func=handler.endpoint)
+    client = app.test_client()
+    try:
+        response = await client.get("/test")
+        assert response.status_code == 200
+        assert "X-RateLimit-Limit" not in response.headers
+        response = await client.get("/test")
+        assert response.status_code == 429
+        assert "Retry-After" in response.headers
+        assert "X-RateLimit-Limit" not in response.headers
+    finally:
+        await limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_headers_on_handler_error(clock: list[float]) -> None:
+    from api import AsyncBaseApi, rate_limit
+
+    class Handler(AsyncBaseApi):
+        ROUTES = ()
+
+        @rate_limit(2)
+        async def endpoint(self) -> str:
+            raise RuntimeError("handler failed")
+
+    limiter = AsyncRateLimiter("redis://test", client=RedisStore())
+    await limiter.start()
+    handler = object.__new__(Handler)
+    handler.limiter = limiter
+    app = Quart(__name__)
+    app.add_url_rule("/test", view_func=handler.endpoint)
+    try:
+        response = await app.test_client().get("/test")
+        assert response.status_code == 500
+        assert response.headers["X-RateLimit-Remaining"] == "1"
+    finally:
+        await limiter.close()
+
+
+@pytest.mark.asyncio
 async def test_subscription_limits_token_and_ip(
     monkeypatch: pytest.MonkeyPatch, clock: list[float]
 ) -> None:
@@ -205,11 +311,17 @@ async def test_subscription_limits_token_and_ip(
     register_subscription_route(app, cast(Subscription, sub), limiter)
     client = app.test_client()
     try:
-        for _ in range(60):
-            assert (await client.get("/sub?token=shared")).status_code == 200
+        for index in range(60):
+            response = await client.get("/sub?token=shared")
+            assert response.status_code == 200
+            assert response.headers["X-RateLimit-Scope"] == "subscription:token"
+            assert response.headers["X-RateLimit-Remaining"] == str(59 - index)
+            assert response.headers["X-RateLimit-Limit"] == "60"
+            assert response.headers["X-RateLimit-Reset"] == "60"
         response = await client.get("/sub?token=shared")
         assert response.status_code == 429
         assert response.headers["Retry-After"] == "60"
+        assert response.headers["X-RateLimit-Scope"] == "subscription:token"
         assert (await client.get("/sub?token=other")).status_code == 200
         assert builder.await_count == 61
         for index in range(61, 599):
@@ -217,6 +329,9 @@ async def test_subscription_limits_token_and_ip(
         response = await client.get("/sub?token=aggregate-overflow")
         assert response.status_code == 429
         assert response.headers["Retry-After"] == "60"
+        assert response.headers["X-RateLimit-Scope"] == "subscription:ip"
+        assert response.headers["X-RateLimit-Remaining"] == "0"
+        assert response.headers["X-RateLimit-Limit"] == "600"
         clock[0] = 60
         assert (await client.get("/sub?token=shared")).status_code == 200
     finally:

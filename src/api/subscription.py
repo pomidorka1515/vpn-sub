@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from quart import request
 
+from api.rate_limit_headers import add_rate_limit_headers
 from builders import get_subscription
 from loggers import Logger
 from util import err
@@ -40,15 +41,35 @@ def register_subscription_route(app: Quart, sub: Subscription, limiter: AsyncRat
             ip_limit = limits.get("subscription_ip_limit", _SUBSCRIPTION_IP_LIMIT)
             ip = request.remote_addr or "<unknown>"
             retry_after = await limiter.retry_after("subscription:ip", ip, ip_limit)
+            checked = [("subscription:ip", ip, ip_limit, retry_after)]
             if not retry_after:
+                token = request.args.get("token", "")
                 retry_after = await limiter.retry_after(
                     "subscription:token",
-                    request.args.get("token", ""),
+                    token,
                     token_limit,
                 )
+                checked.append(("subscription:token", token, token_limit, retry_after))
         except Exception:
             log.error("rate limit store failed")  # ruff: ignore[error-instead-of-exception] credentials may occur in exception text
             retry_after = 0
+        else:
+            try:
+                snapshots = [
+                    (name, snapshot)
+                    for name, key, limit, wait in checked
+                    if (snapshot := limiter.snapshot(name, key, limit, wait)) is not None
+                ]
+                if snapshots:
+                    if retry_after:
+                        snapshots = [item for item in snapshots if item[0] == checked[-1][0]]
+                    if snapshots:
+                        name, snapshot = min(
+                            snapshots, key=lambda item: item[1].remaining / item[1].limit
+                        )
+                        add_rate_limit_headers(snapshot, name)
+            except Exception:
+                log.error("rate limit headers failed")  # ruff: ignore[error-instead-of-exception] credentials may occur in exception text
         if retry_after:
             response, status = err("Too many requests.", 429)
             response.headers["Retry-After"] = str(retry_after)

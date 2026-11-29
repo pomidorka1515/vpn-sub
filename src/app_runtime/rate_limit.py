@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import secrets
 import time
 from dataclasses import dataclass
@@ -90,6 +91,13 @@ class _LocalBucket:
     remote_blocked_until: float = 0.0
 
 
+@dataclass(frozen=True, slots=True)
+class RateLimitSnapshot:
+    limit: int
+    remaining: int
+    reset: int
+
+
 class AsyncRateLimiter:
     """Runtime-owned Redis client with a local-first request limiter."""
 
@@ -163,6 +171,21 @@ class AsyncRateLimiter:
 
     async def allow(self, scope: str, key: str, max_requests: int) -> bool:
         return await self.retry_after(scope, key, max_requests) == 0
+
+    def snapshot(
+        self, scope: str, key: str, max_requests: int, retry_after: int
+    ) -> RateLimitSnapshot | None:
+        """Describe the local bucket without changing its enforcement state."""
+        now = _monotonic()
+        window = int(now // _RATE_LIMIT_WINDOW)
+        bucket = self._local.get((scope, key, max_requests))
+        if bucket is None or bucket.window != window:
+            return None
+        return RateLimitSnapshot(
+            limit=max_requests,
+            remaining=0 if retry_after else max(0, max_requests - bucket.count),
+            reset=retry_after or max(1, math.ceil((window + 1) * _RATE_LIMIT_WINDOW - now)),
+        )
 
     async def retry_after(self, scope: str, key: str, max_requests: int) -> int:
         """Enforce a local fixed window and periodically reconcile it with Redis."""
