@@ -6,9 +6,8 @@ import sys
 from pathlib import Path
 from time import monotonic
 
+from .dependencies import missing_dependencies
 from .parallel import default_jobs
-from .pipeline import obfuscate_modules
-from .renamers.allowlist import read_allowlist
 
 __all__: list[str] = ["main"]
 
@@ -49,6 +48,15 @@ def main() -> None:
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
+    missing = missing_dependencies()
+    if missing:
+        parser.error(
+            "missing required dependencies: " + ", ".join(missing)
+            + "; use the project's locked environment (uv sync --locked)"
+        )
+    from .pipeline import obfuscate_modules
+    from .renamers.allowlist import read_allowlist
+
     print("Renaming classes enabled. Beware of mangled log output.", file=sys.stderr, flush=True)
     source = args.source.resolve()
     output = args.output.resolve()

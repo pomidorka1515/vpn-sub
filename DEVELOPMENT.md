@@ -334,6 +334,10 @@ bounds a stuck stop.
 `build/release-src/app.min.py` (requires `python-minifier==3.4.0`). The release
 workflow compiles that file with Nuitka. Use `-f` / `--force` to overwrite
 `app.min.py` in an existing output directory; unrelated files are left intact.
+Before reading sources, the CLI checks that the direct project runtime dependencies
+and the obfuscator's build dependencies are discoverable in the active interpreter.
+This checks top-level module specs without importing those packages; it does not
+validate their versions, transitive dependencies, or whether they load successfully.
 Use `-d` / `--debug` to add a timestamp and original-name
 comments for renamed classes, functions (including methods), arguments, and
 class-scoped attributes. Variable names are omitted. Debug output adds only
