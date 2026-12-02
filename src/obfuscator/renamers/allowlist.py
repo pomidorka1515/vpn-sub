@@ -82,6 +82,24 @@ class AllowlistRenamer(ArgumentRenamer):
             elif isinstance(node, ast.arg):
                 node.__dict__.setdefault("original_name", node.arg)
         self.classes = [node for node in self.nodes if isinstance(node, ast.ClassDef)]
+        self._reference_nodes: list[ast.AST] = [
+            node for node in self.nodes
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.AnnAssign))
+        ]
+        self._original_paths: dict[ast.AST, tuple[str, ...]] = {}
+        self._property_accessor_cache: dict[
+            Binding, list[ast.FunctionDef | ast.AsyncFunctionDef]
+        ] = {}
+        self._super_binding_cache: dict[
+            tuple[ast.ClassDef, str], set[Binding] | None
+        ] = {}
+        self._receiver_bases: dict[
+            ast.ClassDef, tuple[tuple[ast.ClassDef, type], ...]
+        ] = {}
+        self._receiver_families_ready = False
+        self._attribute_binding_cache: dict[ast.Attribute, set[Binding]] = {}
+        self._reserved_names: set[str] = set()
+        self._reserved_identifiers = False
         self.bind_properties()
         self.own_members: dict[ast.ClassDef, dict[str, Binding]] = {
             owner: {binding.name: binding for binding in reversed(self.node_bindings(owner))}
@@ -148,30 +166,69 @@ class AllowlistRenamer(ArgumentRenamer):
         raise ValueError(f"unresolved base {ast.unparse(node)!r}")
 
     def check_receiver(self, owner: ast.ClassDef, name: str | None = None) -> None:
-        for base in self.mro(owner):
-            if (
-                base.keywords
-                or not self.safe_class_decorators(base)
-                or any(
-                    isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and child.name in {"__getattr__", "__getattribute__", "__new__"}
-                    for child in base.body
-                )
-            ):
-                raise ValueError(f"Unsupported dynamic receiver class {base.name!r}")
-            for parent in base.bases:
-                if isinstance(super().target(parent, instances=False), ast.ClassDef):
-                    continue
-                try:
-                    members = self.external_members.members(self.external_base(parent))
-                except (ImportError, AttributeError, OSError, TypeError, ValueError, SyntaxError) as error:
-                    raise ValueError(
-                        f"Cannot verify external inheritance for receiver {base.name!r}: {error}"
-                    ) from error
-                if name is not None and name in members:
-                    raise ValueError(f"External inherited member conflict for {base.name!r}: {name!r}")
+        bases = self._receiver_bases.get(owner)
+        if bases is None:
+            external_bases: list[tuple[ast.ClassDef, type]] = []
+            for base in self.mro(owner):
+                if (
+                    base.keywords
+                    or not self.safe_class_decorators(base)
+                    or any(
+                        isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and child.name in {"__getattr__", "__getattribute__", "__new__"}
+                        for child in base.body
+                    )
+                ):
+                    raise ValueError(f"Unsupported dynamic receiver class {base.name!r}")
+                for parent in base.bases:
+                    if isinstance(super().target(parent, instances=False), ast.ClassDef):
+                        continue
+                    try:
+                        external_bases.append((base, self.external_base(parent)))
+                    except (ImportError, AttributeError, OSError, TypeError, ValueError, SyntaxError) as error:
+                        raise ValueError(
+                            f"Cannot verify external inheritance for receiver {base.name!r}: {error}"
+                        ) from error
+            bases = tuple(external_bases)
+            self._receiver_bases[owner] = bases
+        for base, external in bases:
+            if name is None:
+                continue
+            try:
+                members = self.external_members.members(external)
+            except (ImportError, AttributeError, OSError, TypeError, ValueError, SyntaxError) as error:
+                raise ValueError(
+                    f"Cannot verify external inheritance for receiver {base.name!r}: {error}"
+                ) from error
+            if name in members:
+                raise ValueError(f"External inherited member conflict for {base.name!r}: {name!r}")
+
+    def reserve_names(self, *, include_identifiers: bool = True) -> None:
+        """Reserve every spelling before allocating any allowlist names."""
+        if not self._reserved_names:
+            self._reserved_names.update(self.strings)
+            for node in self.nodes:
+                if isinstance(node, ast.Attribute):
+                    self._reserved_names.add(node.attr)
+                elif isinstance(node, ast.keyword) and node.arg is not None:
+                    self._reserved_names.add(node.arg)
+                self._reserved_names.update(binding.name for binding in self.node_bindings(node))
+            self.used.update(self._reserved_names)
+        if include_identifiers and not self._reserved_identifiers:
+            for node in self.nodes:
+                if isinstance(node, ast.Name):
+                    self._reserved_names.add(node.id)
+                elif isinstance(node, ast.arg):
+                    self._reserved_names.add(node.arg)
+            self.used.update(self._reserved_names)
+            self._reserved_identifiers = True
 
     def path(self, node: ast.AST, *, original: bool = True) -> tuple[str, ...]:
+        original_node = node
+        if original:
+            cached = self._original_paths.get(original_node)
+            if cached is not None:
+                return cached
         names: list[str] = []
         while not isinstance(node, ast.Module):
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -181,7 +238,10 @@ class AllowlistRenamer(ArgumentRenamer):
                     else node.name
                 )
             node = self.parents[node]
-        return tuple(reversed(names))
+        result = tuple(reversed(names))
+        if original:
+            self._original_paths[original_node] = result
+        return result
 
     def mro(self, owner: ast.ClassDef) -> list[ast.ClassDef]:
         if owner in self.mros:
@@ -195,24 +255,32 @@ class AllowlistRenamer(ArgumentRenamer):
         # External bases have no application members we can rewrite. References
         # which cannot be resolved to an internal member are rejected below.
         internal = [base for base in bases if isinstance(base, ast.ClassDef)]
-        sequences = [self.mro(base).copy() for base in internal] + [internal.copy()]
+        sequences = [self.mro(base) for base in internal] + [internal]
+        positions = [0] * len(sequences)
         result = [owner]
-        while any(sequences):
-            sequences = [sequence for sequence in sequences if sequence]
+        while any(position < len(sequence) for sequence, position in zip(sequences, positions, strict=True)):
             head = next(
                 (
-                    seq[0]
-                    for seq in sequences
-                    if all(seq[0] not in other[1:] for other in sequences)
+                    sequence[position]
+                    for sequence, position in zip(sequences, positions, strict=True)
+                    if position < len(sequence)
+                    and all(
+                        not any(
+                            sequence[position] is other[index]
+                            for index in range(other_position + 1, len(other))
+                        )
+                        for other, other_position in zip(sequences, positions, strict=True)
+                        if other_position < len(other)
+                    )
                 ),
                 None,
             )
             if head is None:
                 raise ValueError(f"Inconsistent inheritance at {owner.name}")
             result.append(head)
-            for sequence in sequences:
-                if sequence[0] is head:
-                    sequence.pop(0)
+            for index, (sequence, position) in enumerate(zip(sequences, positions, strict=True)):
+                if position < len(sequence) and sequence[position] is head:
+                    positions[index] += 1
         self.resolving.remove(owner)
         self.mros[owner] = result
         return result
@@ -227,11 +295,18 @@ class AllowlistRenamer(ArgumentRenamer):
         return members.get(name)
 
     def receiver_family(self, owner: ast.ClassDef) -> frozenset[ast.ClassDef]:
-        family = self.receiver_families.get(owner)
-        if family is None:
-            family = frozenset(cls for cls in self.classes if owner in self.mro(cls))
-            self.receiver_families[owner] = family
-        return family
+        if not self._receiver_families_ready:
+            families: dict[ast.ClassDef, set[ast.ClassDef]] = {
+                cls: set() for cls in self.classes
+            }
+            for cls in self.classes:
+                for ancestor in self.mro(cls):
+                    families[ancestor].add(cls)
+            self.receiver_families = {
+                cls: frozenset(family) for cls, family in families.items()
+            }
+            self._receiver_families_ready = True
+        return self.receiver_families.get(owner, frozenset())
 
     def parameter_bound_receivers(self, node: ast.expr, seen: set[int] | None = None) -> set[ast.ClassDef]:
         """Resolve the complete internal family of a bounded generic receiver."""
@@ -243,7 +318,9 @@ class AllowlistRenamer(ArgumentRenamer):
                 return {cls for owner in owners for cls in self.receiver_family(owner)}
         return set()
 
-    def receiver(self, node: ast.expr, seen: set[int] | None = None) -> tuple[set[ast.ClassDef], bool]:
+    def receiver(
+        self, node: ast.expr, seen: set[int] | None = None
+    ) -> tuple[frozenset[ast.ClassDef], bool]:
         """Return possible classes and whether this is a polymorphic self/cls."""
         owner: ast.AST | str | None
         if isinstance(node, ast.Name):
@@ -260,7 +337,7 @@ class AllowlistRenamer(ArgumentRenamer):
                     and positional[0] is argument
                     and self.descriptor(function) != "staticmethod"
                 ):
-                    return set(self.receiver_family(owner)), True
+                    return self.receiver_family(owner), True
             if len(definitions) == 1 and isinstance(definitions[0], ast.Name):
                 assignment = self.parents.get(definitions[0])
                 if isinstance(assignment, (ast.Assign, ast.AnnAssign)) and isinstance(
@@ -273,16 +350,18 @@ class AllowlistRenamer(ArgumentRenamer):
                             for base in self.mro(owner)
                             for child in base.body
                         ):
-                            return set(), False
-                        return {owner}, False
+                            return frozenset(), False
+                        return frozenset({owner}), False
         if isinstance(node, ast.Call):
             if (
                 len(node.args) == 1 and not node.keywords
                 and isinstance(cast(object, self.bindings.get(node.func)), BuiltinBinding)
                 and isinstance(node.func, ast.Name) and node.func.id == "type"
             ):
-                owners, _ = self.receiver(node.args[0], seen)
-                return {cls for owner in owners for cls in self.receiver_family(owner)}, True
+                receiver_owners, _ = self.receiver(node.args[0], seen)
+                return frozenset(
+                    cls for owner in receiver_owners for cls in self.receiver_family(owner)
+                ), True
             owner = super().target(node.func, seen, instances=False)
             if isinstance(owner, ast.ClassDef):
                 if any(
@@ -290,13 +369,13 @@ class AllowlistRenamer(ArgumentRenamer):
                     for base in self.mro(owner)
                     for child in base.body
                 ):
-                    return set(), False
-                return {owner}, False
-        owners = super().type_targets(node, seen)
-        if owners:
-            return owners, False
+                    return frozenset(), False
+                return frozenset({owner}), False
+        inferred_owners: set[ast.ClassDef] = super().type_targets(node, seen)
+        if inferred_owners:
+            return frozenset(inferred_owners), False
         owner = super().target(node, seen, instances=False)
-        return ({owner}, False) if isinstance(owner, ast.ClassDef) else (set(), False)
+        return (frozenset({owner}), False) if isinstance(owner, ast.ClassDef) else (frozenset(), False)
 
     def super_bindings(self, node: ast.Attribute) -> set[Binding] | None:
         """Resolve zero-argument builtin super against visible receiver MROs."""
@@ -314,6 +393,9 @@ class AllowlistRenamer(ArgumentRenamer):
             return None
         if self.descriptor(function) == "staticmethod" or not (function.args.posonlyargs or function.args.args):
             return None
+        cache_key = owner, node.attr
+        if cache_key in self._super_binding_cache:
+            return self._super_binding_cache[cache_key]
         bindings: set[Binding] = set()
         external: bool = False
         for receiver in self.classes:
@@ -330,23 +412,34 @@ class AllowlistRenamer(ArgumentRenamer):
                 bindings.add(binding)
         if external and bindings:
             raise ValueError(f"Ambiguous super attribute {ast.unparse(node)!r}")
+        self._super_binding_cache[cache_key] = bindings
         return bindings
 
     def attribute_bindings(self, node: ast.Attribute, seen: set[int] | None = None) -> set[Binding]:
+        if seen is None:
+            cached = self._attribute_binding_cache.get(node)
+            if cached is not None:
+                return cached
         inherited = self.super_bindings(node)
         if inherited is not None:
-            return inherited
-        hint = self.value_hint(node.value, seen)
-        if hint.origin == "parameter" and len(hint.arguments) == 1:
-            hint = self.canonical_hint(hint.arguments[0])
-        if hint.incomplete or any(path not in self.annotation_classes and path != "types.NoneType" for path in hint.classes):
-            return set()
-        owners = self.parameter_bound_receivers(node.value, seen)
-        if not owners:
-            owners, _ = self.receiver(node.value, seen)
-        return {
-            binding for owner in owners if (binding := self.member(owner, node.attr)) is not None
-        }
+            result = inherited
+        else:
+            hint = self.value_hint(node.value, seen)
+            if hint.origin == "parameter" and len(hint.arguments) == 1:
+                hint = self.canonical_hint(hint.arguments[0])
+            if hint.incomplete or any(path not in self.annotation_classes and path != "types.NoneType" for path in hint.classes):
+                result = set()
+            else:
+                owners = self.parameter_bound_receivers(node.value, seen)
+                if not owners:
+                    receiver_owners, _ = self.receiver(node.value, seen)
+                    owners = set(receiver_owners)
+                result = {
+                    binding for owner in owners if (binding := self.member(owner, node.attr)) is not None
+                }
+        if seen is None:
+            self._attribute_binding_cache[node] = result
+        return result
 
     def target(
         self, node: ast.AST, seen: set[int] | None = None, *, instances: bool = True
@@ -467,23 +560,32 @@ class AllowlistRenamer(ArgumentRenamer):
 
     def property_accessors(self, binding: Binding) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
         """Recognize a local builtin property and its same-name accessor chain."""
+        cached = self._property_accessor_cache.get(binding)
+        if cached is not None:
+            return cached
         definitions = self.definitions(binding)
         functions = [
             node for node in definitions
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
         if not functions or len(functions) != len(definitions):
-            return []
+            result: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+            self._property_accessor_cache[binding] = result
+            return result
         owner = self.parents.get(functions[0])
         if not isinstance(owner, ast.ClassDef) or any(
             self.parents.get(function) is not owner or function not in owner.body
             for function in functions
         ):
-            return []
+            result = []
+            self._property_accessor_cache[binding] = result
+            return result
         functions.sort(key=owner.body.index)
         for index, function in enumerate(functions):
             if len(function.decorator_list) != 1:
-                return []
+                result = []
+                self._property_accessor_cache[binding] = result
+                return result
             decorator = function.decorator_list[0]
             if index == 0:
                 if not (
@@ -491,14 +593,19 @@ class AllowlistRenamer(ArgumentRenamer):
                     and decorator.id == "property"
                     and isinstance(cast(object, self.bindings.get(decorator)), BuiltinBinding)
                 ):
-                    return []
+                    result = []
+                    self._property_accessor_cache[binding] = result
+                    return result
             elif not (
                 isinstance(decorator, ast.Attribute)
                 and decorator.attr in {"getter", "setter", "deleter"}
                 and isinstance(decorator.value, ast.Name)
                 and self.bindings.get(decorator.value) is binding
             ):
-                return []
+                result = []
+                self._property_accessor_cache[binding] = result
+                return result
+        self._property_accessor_cache[binding] = functions
         return functions
 
     def select(
@@ -859,15 +966,7 @@ class AllowlistRenamer(ArgumentRenamer):
         )
         if selected.keys() & attribute_bindings.keys():
             raise ValueError("Conflicting variable and attribute allowlist selections")
-        self.used.update(self.strings)
-        for node in self.nodes:
-            if isinstance(node, ast.Name):
-                self.used.add(node.id)
-            elif isinstance(node, (ast.arg, ast.keyword)) and node.arg is not None:
-                self.used.add(node.arg)
-            elif isinstance(node, ast.Attribute):
-                self.used.add(node.attr)
-            self.used.update(binding.name for binding in self.node_bindings(node))
+        self.reserve_names()
         entry_names: dict[str, str] = {}
         renamed: dict[Binding, str] = {}
         for binding, (_, entry, _) in selected.items():
@@ -914,7 +1013,7 @@ class AllowlistRenamer(ArgumentRenamer):
             ):
                 constructor_names = ", ".join(sorted(":".join(self.path(constructor)) for constructor in constructors))
                 raise ValueError(f"Escaping/reflected constructor with allowlisted parameters: {constructor_names}; reflective namespace or '__init__' string")
-            for node in self.nodes:
+            for node in self._reference_nodes:
                 reflected_receiver: ast.expr
                 if (
                     isinstance(node, ast.Call)
@@ -959,7 +1058,7 @@ class AllowlistRenamer(ArgumentRenamer):
             if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         # Resolve everything against the original tree before mutating any name.
-        for node in self.nodes:
+        for node in self._reference_nodes:
             if id(node) in self.annotation_nodes:
                 continue
             if isinstance(node, ast.Name) and self.bindings.get(node) in property_parameters:
@@ -1012,14 +1111,16 @@ class AllowlistRenamer(ArgumentRenamer):
                     targets = {member for member in members if member is not None}
                 affected = targets & watched
                 if affected:
-                    owners = (self.parameter_bound_receivers(node.value) or self.receiver(node.value)[0]) if flow_owners is None else flow_owners
+                    affected_owners: set[ast.ClassDef] = (
+                        self.parameter_bound_receivers(node.value) or set(self.receiver(node.value)[0])
+                    ) if flow_owners is None else flow_owners
                     if len(targets) != 1 or any(
                         self.member(owner, node.attr) is None
                         and any((id(base), node.attr) in self.instance_assignments for base in self.mro(owner))
-                        for owner in owners
+                        for owner in affected_owners
                     ):
                         raise ValueError(f"Ambiguous polymorphic attribute {ast.unparse(node)!r}")
-                    for owner in owners:
+                    for owner in affected_owners:
                         self.check_receiver(owner, node.attr)
                     member_binding = next(iter(affected))
                     if member_binding in property_parameters and isinstance(

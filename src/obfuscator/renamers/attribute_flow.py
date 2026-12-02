@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import inspect
 from collections import UserDict, deque
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from types import FunctionType
 from typing import TYPE_CHECKING, cast, overload
@@ -13,7 +14,7 @@ from .external import ExternalReturns
 from .external_usage import ExternalUsage
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, ItemsView, Iterator, KeysView, MutableMapping, ValuesView
+    from collections.abc import Callable, ItemsView, Iterator, KeysView, ValuesView
 
     from ..analysis import Binding, Function
     from .allowlist import AllowlistRenamer
@@ -105,6 +106,45 @@ class _TrackedMap[K, V](UserDict[K, V]):
         return super().values()
 
 
+class _ContextMap[K, V](MutableMapping[K, V]):
+    """Copy-on-write view used while checking one callback context.
+
+    Context validation is read-heavy and nested. Copying the complete global
+    container maps for every callback made the cost proportional to
+    ``containers * contexts``. Most contexts only read those maps, so keep
+    local writes in a small overlay and fall through to the parent map.
+    """
+
+    def __init__(self, parent: MutableMapping[K, V]) -> None:
+        self.parent: MutableMapping[K, V] = parent
+        self.local: dict[K, V] = {}
+        self.deleted: set[K] = set()
+
+    def __getitem__(self, key: K) -> V:
+        if key in self.local:
+            return self.local[key]
+        if key in self.deleted:
+            raise KeyError(key)
+        return self.parent[key]
+
+    def __setitem__(self, key: K, value: V) -> None:
+        self.deleted.discard(key)
+        self.local[key] = value
+
+    def __delitem__(self, key: K) -> None:
+        if key not in self:
+            raise KeyError(key)
+        self.local.pop(key, None)
+        self.deleted.add(key)
+
+    def __iter__(self) -> Iterator[K]:
+        yield from self.local
+        yield from (key for key in self.parent if key not in self.local and key not in self.deleted)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
 class AttributeFlow:
     """Monotone, whole-program receiver/callback flow for opt-in field renames.
 
@@ -116,6 +156,7 @@ class AttributeFlow:
     def __init__(self, analysis: AllowlistRenamer) -> None:
         self.analysis: AllowlistRenamer = analysis
         self.nodes: list[ast.AST] = [node for node in analysis.nodes if id(node) not in analysis.annotation_nodes]
+        self.local_functions: frozenset[Function] = frozenset(analysis.functions)
         self._worklist: deque[ast.AST] | None = None
         self._queued: set[ast.AST] = set()
         self._active_node: ast.AST | None = None
@@ -124,6 +165,7 @@ class AttributeFlow:
         self._dependents: dict[tuple[str, object], set[ast.AST]] = {}
         self._value_stack: list[set[tuple[str, object]]] = []
         self._value_dependencies: dict[ast.AST, set[tuple[str, object]]] = {}
+        self._value_dependents: dict[tuple[str, object], set[ast.AST]] = {}
         self.values: dict[ast.AST, Value] = {}
         self.arguments: MutableMapping[Binding, Value] = _TrackedMap(
             "arguments", self._state_read, self._state_changed
@@ -159,11 +201,19 @@ class AttributeFlow:
         self.opaque_callbacks: set[Function] = set()
         self.context_covered: dict[frozenset[ast.ClassDef], set[ast.Call]] = {}
         self.context_active: set[Function] = set()
+        self.context_safe_functions: set[Function] = set()
+        self.context_cache: dict[tuple[object, ...], frozenset[ast.Call]] = {}
+        self.context_closures: dict[Function, bool] = {}
+        self.context_candidates: list[
+            tuple[ast.Call, tuple[frozenset[ast.ClassDef], ...], tuple[CallableValue, ...], tuple[CallableValue, ...]]
+        ] | None = None
         self.function_calls: dict[Function, list[ast.Call]] = {}
         self.external_containers: dict[str, ast.expr] = {}
         self.external_container_owners: dict[ast.expr, type] = {}
+        self.calls: list[ast.Call] = []
         for node in self.nodes:
             if isinstance(node, ast.Call):
+                self.calls.append(node)
                 binding = analysis.bindings.get(node.func)
                 if (isinstance(cast(object, binding), BuiltinBinding) and getattr(binding, "name", "") in {"zip", "enumerate"}
                         and not any(isinstance(argument, ast.Starred) for argument in node.args)):
@@ -230,8 +280,55 @@ class AttributeFlow:
                     self.returns[function].append(node.value)
             elif isinstance(node, ast.Lambda):
                 self.returns[node].append(node.body)
-            if isinstance(node, ast.Call) and (function := self.enclosing_function(node)) is not None:
+        for node in self.calls:
+            if (function := self.enclosing_function(node)) is not None:
                 self.function_calls.setdefault(function, []).append(node)
+        self.generic_parameter_bindings: set[Binding] = set()
+        for function in analysis.functions:
+            for argument in [
+                *function.args.posonlyargs,
+                *function.args.args,
+                *function.args.kwonlyargs,
+                function.args.vararg,
+                function.args.kwarg,
+            ]:
+                if argument is None:
+                    continue
+                annotation = argument.__dict__.get("type_annotation")
+                binding = analysis.bindings.get(argument)
+                if (
+                    binding is not None
+                    and getattr(annotation, "origin", None) == "parameter"
+                    and len(getattr(annotation, "arguments", ())) == 1
+                ):
+                    self.generic_parameter_bindings.add(binding)
+        self.decorator_applications: list[ast.Call] = [
+            node for node in self.calls
+            if isinstance(node.func, ast.Call)
+            and len(node.args) == 1
+            and not node.keywords
+        ]
+        self.decorated_functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = [
+            node for node in self.nodes
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.decorator_list
+        ]
+        self.decorator_target_values: dict[ast.expr, frozenset[CallableValue]] = {}
+        self.decorator_calls: dict[tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.expr], ast.Call] = {}
+        self.callable_return_functions: set[Function] = {
+            function for function, expressions in self.returns.items()
+            if any(
+                isinstance(expression, ast.Lambda)
+                or (
+                    isinstance(expression, ast.Name)
+                    and (binding := analysis.bindings.get(expression)) is not None
+                    and any(
+                        isinstance(definition, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+                        for definition in analysis.definitions(binding)
+                    )
+                )
+                for expression in expressions
+            )
+        }
         self.changed: bool = False
         self.solve()
         # The field graph is stable after solving. Reverse it once so each
@@ -267,12 +364,23 @@ class AttributeFlow:
             dependencies.add(dependency)
 
     def _state_changed(self, category: str, key: object) -> None:
-        self.values.clear()
         for dependency in ((category, key), (category, _ALL_KEYS)):
             for node in tuple(self._dependents.get(dependency, ())):
                 self._enqueue(node)
+            for node in tuple(self._value_dependents.get(dependency, ())):
+                self._forget_value(node)
         if self._active_node is not None:
             self._enqueue(self._active_node)
+
+    def _forget_value(self, node: ast.AST) -> None:
+        """Drop one cached expression and its reverse dependency edges."""
+        self.values.pop(node, None)
+        for dependency in self._value_dependencies.pop(node, ()):
+            dependents = self._value_dependents.get(dependency)
+            if dependents is not None:
+                dependents.discard(node)
+                if not dependents:
+                    self._value_dependents.pop(dependency, None)
 
     def _record_value_dependency(self, dependency: tuple[str, object]) -> None:
         if self._active_node is None:
@@ -453,7 +561,15 @@ class AttributeFlow:
 
     def static_receiver(self, node: ast.expr) -> frozenset[ast.ClassDef]:
         if node not in self.static_receivers:
-            self.static_receivers[node] = frozenset(self.analysis.receiver(node)[0])
+            # Generic-bound lookup runs the annotation/type inference graph.
+            # Most fallback expressions cannot be generic parameters, so do
+            # not pay that cost for every expression visited by the solver.
+            owners: set[ast.ClassDef] = set()
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                binding = self.analysis.bindings.get(node)
+                if binding in self.generic_parameter_bindings:
+                    owners = self.analysis.parameter_bound_receivers(node)
+            self.static_receivers[node] = frozenset(owners or self.analysis.receiver(node)[0])
         return self.static_receivers[node]
 
     def static_target(self, node: ast.expr) -> ast.AST | str | None:
@@ -626,8 +742,10 @@ class AttributeFlow:
                     value = Value(owners, unknown=self.analysis.value_hint(node).incomplete)
         finally:
             self._value_stack.pop()
+        self._forget_value(node)
         self._value_dependencies[node] = dependencies
         for dependency in dependencies:
+            self._value_dependents.setdefault(dependency, set()).add(node)
             self._record_value_dependency(dependency)
         self.values[node] = value
         return value
@@ -800,11 +918,11 @@ class AttributeFlow:
                 return Value(containers=frozenset({node}))
             if isinstance(node.func, ast.Attribute) and node.func.attr == "pop" and not node.args and not node.keywords:
                 receiver = self.value(node.func.value, seen)
-                if receiver.containers and not receiver.containers & self.container_values.keys():
+                if receiver.containers and not any(container in self.container_values for container in receiver.containers):
                     return self.join([self.container_items[item] for item in receiver.containers]).merge(Value(unknown=receiver.unknown))
             if isinstance(node.func, ast.Attribute) and node.func.attr in {"get", "setdefault", "pop"}:
                 receiver = self.value(node.func.value, seen)
-                if receiver.containers and receiver.containers <= self.container_values.keys():
+                if receiver.containers and all(container in self.container_values for container in receiver.containers):
                     result = self.join([self.container_values[item] for item in receiver.containers])
                     if len(node.args) == 2:
                         result = result.merge(self.value(node.args[1], seen))
@@ -843,7 +961,7 @@ class AttributeFlow:
             if receiver.containers:
                 if isinstance(node.slice, ast.Slice):
                     return receiver
-                if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int) and not receiver.containers & self.container_values.keys():
+                if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int) and not any(container in self.container_values for container in receiver.containers):
                     return self.sequence_value(receiver, node.slice.value, seen)
                 return self.join([self.container_values[item] if item in self.container_values else self.container_items[item] for item in receiver.containers]).merge(
                     Value(unknown=receiver.unknown or bool(receiver.owners or receiver.functions))
@@ -972,7 +1090,11 @@ class AttributeFlow:
         key = (call, target)
         if any(isinstance(argument, ast.Starred) for argument in call.args) or any(keyword.arg is None for keyword in call.keywords):
             return self.bind_arguments(call, target)
-        if key not in self.argument_bindings:
+        if key not in self.argument_bindings or (
+            self.context_active
+            and target.function in self.context_safe_functions
+            and self.argument_bindings[key] is None
+        ):
             self.argument_bindings[key] = self.bind_arguments(call, target)
         return self.argument_bindings[key]
 
@@ -999,13 +1121,14 @@ class AttributeFlow:
     def bind_arguments(self, call: ast.Call, target: CallableValue) -> dict[ast.arg, ast.expr] | None:
         """Bind visible positional/keyword arguments exactly, or reject expansion."""
         function = target.function
-        if not self.binding_preserved(function):
+        if not self.binding_preserved(function) and function not in self.context_safe_functions:
             return None
         positional = [*function.args.posonlyargs, *function.args.args]
         if target.bound:
             positional = positional[1:]
         arguments: list[ast.expr] = []
         relay: ast.expr | None = None
+        opaque_keywords: list[ast.expr] = []
         for supplied in call.args:
             if not isinstance(supplied, ast.Starred):
                 arguments.append(supplied)
@@ -1014,6 +1137,21 @@ class AttributeFlow:
             if (function.args.vararg is not None and len(arguments) == len(positional)
                     and supplied is call.args[-1]):
                 relay = supplied.value
+                break
+            if (
+                self.context_active
+                and len(arguments) == len(positional)
+                and supplied is call.args[-1]
+                and not function.args.vararg
+            ):
+                # A verified forwarding wrapper may pass extra positional
+                # values that the concrete callback does not accept.  Python
+                # will reject those at runtime; they cannot reach the
+                # callback body, so they do not make its known receiver flow
+                # opaque.
+                break
+            if self.context_active and not function.args.vararg and not incoming.containers:
+                arguments.extend([supplied.value] * max(0, len(positional) - len(arguments)))
                 break
             lengths = {
                 len(self.sequence_sources[item]) if isinstance(item, ast.Tuple) and item in self.sequence_sources else len(item.elts)
@@ -1060,6 +1198,15 @@ class AttributeFlow:
                 if (mapping.containers and not mapping.unknown and not mapping.owners and not mapping.functions
                         and all(self.container_items[item] == _BOTTOM and self.container_values.get(item) == _BOTTOM for item in mapping.containers)):
                     continue
+                if (
+                    self.context_active
+                    and function.args.kwarg is None
+                    and (mapping.unknown or (not mapping.owners and not mapping.functions and not mapping.containers))
+                ):
+                    # As above, an opaque **kwargs expansion cannot enter a
+                    # callback that has no **kwargs parameter.
+                    opaque_keywords.append(keyword.value)
+                    continue
                 extra.append((None, keyword.value))
         named = {argument.arg: argument for argument in [*function.args.args, *function.args.kwonlyargs]}
         for name, value in keywords.items():
@@ -1077,6 +1224,11 @@ class AttributeFlow:
                 argument not in result for argument in [*positional, *function.args.kwonlyargs]
             ):
                 return None
+        if opaque_keywords:
+            opaque = opaque_keywords[0]
+            for argument in [*positional, *function.args.kwonlyargs]:
+                if argument not in result:
+                    result[argument] = opaque
         if function.args.kwarg is not None:
             pack_key = call, target
             if pack_key not in self.keyword_packs:
@@ -1300,6 +1452,8 @@ class AttributeFlow:
         self._worklist = None
         self._queued.clear()
         self.values.clear()
+        self._value_dependencies.clear()
+        self._value_dependents.clear()
 
     def add_container_value(self, container: ast.expr, key: Value, value: Value) -> None:
         previous_keys, previous_values = self.container_items[container], self.container_values[container]
@@ -1334,8 +1488,8 @@ class AttributeFlow:
                 self.add_argument(argument, _UNKNOWN)
             self.open_callbacks(self.result(target.function, frozenset()), seen | {target.function}, containers)
 
-    def receivers(self, node: ast.expr) -> set[ast.ClassDef]:
-        return set(self.value(node).owners)
+    def receivers(self, node: ast.expr) -> frozenset[ast.ClassDef]:
+        return self.value(node).owners
 
     def describe(self, node: ast.AST) -> str:
         function = self.enclosing_function(node)
@@ -1395,11 +1549,11 @@ class AttributeFlow:
             return False
         if call.func.attr == "clear":
             return not call.args
-        if receiver.containers <= self.container_values.keys():
+        if all(container in self.container_values for container in receiver.containers):
             return (call.func.attr in {"get", "setdefault", "pop"} and len(call.args) in {1, 2}) or (
                 call.func.attr in {"keys", "values"} and not call.args and not receiver.unknown
             )
-        if not receiver.containers & self.container_values.keys():
+        if not any(container in self.container_values for container in receiver.containers):
             return (call.func.attr in {"add", "append", "discard", "remove"} and len(call.args) == 1) or (
                 call.func.attr == "pop" and not call.args
             )
@@ -1409,7 +1563,7 @@ class AttributeFlow:
         if not isinstance(call.func, ast.Attribute) or call.func.attr not in {"keys", "values"} or call.args or call.keywords:
             return False
         receiver = self.value(call.func.value, seen)
-        return bool(receiver.containers) and receiver.containers <= self.container_values.keys() and not (
+        return bool(receiver.containers) and all(container in self.container_values for container in receiver.containers) and not (
             receiver.unknown or receiver.owners or receiver.functions
         )
 
@@ -1457,27 +1611,97 @@ class AttributeFlow:
             self.container_items[expression], self.container_values[expression] = keys, values
         return self.value(expression)
 
-    def visit_context(self, function: Function, parameters: dict[ast.arg, ast.expr], family: set[ast.ClassDef], covered: set[ast.Call]) -> None:
+    def has_context_closure(self, function: Function) -> bool:
+        """Whether a callback reads a value owned by an outer function."""
+        cached = self.context_closures.get(function)
+        if cached is not None:
+            return cached
+        result = False
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+                continue
+            if self.enclosing_function(node) is not function:
+                continue
+            binding = self.analysis.bindings.get(node)
+            if binding is None:
+                continue
+            if any(
+                isinstance(definition, (ast.arg, ast.Name))
+                and (owner := self.enclosing_function(definition)) is not None
+                and owner is not function
+                for definition in self.analysis.definitions(binding)
+            ):
+                result = True
+                break
+        self.context_closures[function] = result
+        return result
+
+    def visit_context(
+        self,
+        function: Function,
+        parameters: dict[ast.arg, ast.expr],
+        family: set[ast.ClassDef],
+        covered: set[ast.Call],
+        follow_results: bool = False,
+        trace: set[ast.Call] | None = None,
+    ) -> None:
         if function in self.context_active or function in self.opaque_callbacks:
             return
-        old_arguments, old_values = self.arguments, self.values
-        old_items, old_mapping = self.container_items, self.container_values
-        self.container_items, self.container_values = dict(old_items), dict(old_mapping)
-        incoming = {
-            self.analysis.bindings[parameter]: self.context_argument(expression)
+        incoming_values = {
+            parameter: self.context_argument(expression)
             for parameter, expression in parameters.items() if parameter in self.analysis.bindings
         }
+        cacheable = not self.has_context_closure(function) and all(
+            not value.containers for value in incoming_values.values()
+        )
+        cache_key: tuple[object, ...] | None = None
+        if cacheable:
+            cache_key = (
+                function,
+                follow_results,
+                tuple(incoming_values.items()),
+                frozenset(self.context_active),
+                frozenset(self.context_safe_functions),
+            )
+            cached = self.context_cache.get(cache_key)
+            if cached is not None:
+                covered.update(cached)
+                if trace is not None:
+                    trace.update(cached)
+                return
+        old_arguments, old_values = self.arguments, self.values
+        old_items, old_mapping = self.container_items, self.container_values
+        old_safe_functions = self.context_safe_functions
+        self.container_items, self.container_values = _ContextMap(old_items), _ContextMap(old_mapping)
+        incoming = {
+            self.analysis.bindings[parameter]: value
+            for parameter, value in incoming_values.items()
+        }
         self.arguments = {**old_arguments, **incoming}
+        self.context_safe_functions = set(old_safe_functions)
+        if follow_results:
+            self.context_safe_functions.update(
+                callback.function for value in incoming_values.values() for callback in value.functions
+            )
         self.values = {}
         self.context_active.add(function)
+        local_trace: set[ast.Call] = set()
         try:
             for call in self.function_calls.get(function, ()):
                 self.verify_call(call, family)
+                local_trace.add(call)
                 targets = self.targets(call)
                 for target in targets.functions:
                     arguments = self.call_arguments(call, target)
                     if arguments is not None:
-                        self.visit_context(target.function, arguments, family, covered)
+                        self.visit_context(
+                            target.function,
+                            arguments,
+                            family,
+                            covered,
+                            follow_results and target.function not in self.context_safe_functions,
+                            local_trace,
+                        )
                 if targets.unknown or not targets.functions:
                     for argument in [*call.args, *(keyword.value for keyword in call.keywords)]:
                         for callback in self.value(argument).functions:
@@ -1485,44 +1709,140 @@ class AttributeFlow:
                             if callback.bound:
                                 positional = positional[1:]
                             if not positional and not callback.function.args.kwonlyargs and not callback.function.args.vararg and not callback.function.args.kwarg:
-                                self.visit_context(callback.function, {}, family, covered)
+                                self.visit_context(
+                                    callback.function,
+                                    {},
+                                    family,
+                                    covered,
+                                    follow_results and callback.function not in self.context_safe_functions,
+                                    local_trace,
+                                )
                 covered.add(call)
+            # Decorator factories commonly return a nested wrapper.  Its
+            # closure still sees the current argument bindings, so inspect the
+            # returned callable in the same context instead of treating the
+            # wrapper's forwarding call as an opaque consumer.  Restrict this
+            # extra result traversal to decorator contexts; ordinary callback
+            # contexts retain the old cost.
+            if follow_results and function in self.local_functions and function in self.callable_return_functions:
+                for callback in self.result(function, frozenset()).functions:
+                    if callback.function is not function:
+                        self.visit_context(
+                            callback.function,
+                            {},
+                            family,
+                            covered,
+                            callback.function in self.callable_return_functions
+                            and callback.function not in self.context_safe_functions,
+                            local_trace,
+                        )
         finally:
             self.context_active.remove(function)
             self.arguments, self.values = old_arguments, old_values
+            self.context_safe_functions = old_safe_functions
             self.container_items, self.container_values = old_items, old_mapping
             # Contexts can update synthetic argument packs shared with later
             # queries, even though the container maps themselves are restored.
             self.contained_cache.clear()
+            if trace is not None:
+                trace.update(local_trace)
+            if cache_key is not None:
+                self.context_cache[cache_key] = frozenset(local_trace)
 
     def prepare_contexts(self, family: set[ast.ClassDef]) -> None:
         identity = frozenset(family)
         if identity in self.context_covered:
             return
+        self.context_cache.clear()
         covered: set[ast.Call] = set()
-        for node in self.nodes:
-            if not isinstance(node, ast.Call) or any(isinstance(argument, ast.Starred) for argument in node.args):
-                continue
-            supplied = [*node.args, *(keyword.value for keyword in node.keywords)]
-            if not any(self.exposes(self.value(argument), family) for argument in supplied):
-                continue
-            callbacks = [callback for argument in supplied for callback in self.value(argument).functions]
-            if any(not isinstance(self.analysis.parents.get(callback.function), (ast.ClassDef, ast.Module)) for callback in callbacks):
-                continue
-            for target in self.targets(node).functions:
-                if target.function.args.vararg is None and not callbacks:
+        for node in self.decorator_applications:
+            # Calls shaped like ``factory(...)(function)`` are dynamic
+            # decorator applications (Route.register uses this form).  Their
+            # returned decorator is an ordinary local callback and needs the
+            # same context treatment as ``@factory(...)``.
+            targets = self.decorator_target_values.get(node.func)
+            if targets is None:
+                targets = self.value(node.func).functions
+                self.decorator_target_values[node.func] = targets
+            for target in targets:
+                if target.bound:
                     continue
                 parameters = self.call_arguments(node, target)
                 if parameters is not None:
+                    self.visit_context(target.function, parameters, family, covered, True)
+        if self.context_candidates is None:
+            candidates: list[
+                tuple[ast.Call, tuple[frozenset[ast.ClassDef], ...], tuple[CallableValue, ...], tuple[CallableValue, ...]]
+            ] = []
+            for candidate in self.calls:
+                if any(isinstance(argument, ast.Starred) for argument in candidate.args):
+                    continue
+                supplied = (*candidate.args, *(keyword.value for keyword in candidate.keywords))
+                supplied_values = tuple(self.value(argument) for argument in supplied)
+                supplied_owners = tuple(self.contained_owners(value) for value in supplied_values)
+                callbacks = tuple(
+                    callback for value in supplied_values for callback in value.functions
+                )
+                if any(
+                    not isinstance(self.analysis.parents.get(callback.function), (ast.ClassDef, ast.Module))
+                    for callback in callbacks
+                ):
+                    continue
+                targets = tuple(self.targets(candidate).functions)
+                candidates.append((candidate, supplied_owners, callbacks, targets))
+            self.context_candidates = candidates
+        reachable = self.exposed_family(family)
+        for candidate, supplied_owners, callbacks, targets in self.context_candidates:
+            if not any(not owners.isdisjoint(reachable) for owners in supplied_owners):
+                continue
+            for target in targets:
+                if target.function.args.vararg is None and not callbacks:
+                    continue
+                parameters = self.call_arguments(candidate, target)
+                if parameters is not None:
                     self.visit_context(target.function, parameters, family, covered)
+        # A bare or factory decorator is an implicit call in the AST.  Model
+        # local decorators explicitly so a forwarding wrapper such as
+        # ``@requires_admin_auth`` is checked with the decorated handler as its
+        # callback.  Without this, its ``f(self, *args, **kwargs)`` call is
+        # indistinguishable from an opaque consumer of an allowlisted field.
+        for decorated in self.decorated_functions:
+            for decorator in decorated.decorator_list:
+                targets = self.decorator_target_values.get(decorator)
+                if targets is None:
+                    targets = self.value(decorator).functions
+                    self.decorator_target_values[decorator] = targets
+                if not targets:
+                    continue
+                key = decorated, decorator
+                synthetic = self.decorator_calls.get(key)
+                if synthetic is None:
+                    callback = ast.Name(id=decorated.name, ctx=ast.Load())
+                    synthetic = ast.Call(func=decorator, args=[callback], keywords=[])
+                    self.decorator_calls[key] = synthetic
+                else:
+                    callback_expr = synthetic.args[0]
+                    if not isinstance(callback_expr, ast.Name):
+                        continue
+                    callback = callback_expr
+                self.values[callback] = Value(functions=frozenset({CallableValue(decorated)}))
+                for target in targets:
+                    if target.bound or target.function not in self.local_functions:
+                        continue
+                    parameters = self.call_arguments(synthetic, target)
+                    if parameters is not None:
+                        self.visit_context(target.function, parameters, family, covered, True)
         self.context_covered[identity] = covered
 
     def verify_contextual_call(self, call: ast.Call, family: set[ast.ClassDef]) -> None:
         try:
             self.verify_call(call, family)
         except ValueError:
+            identity = frozenset(family)
+            if call not in self.context_covered.get(identity, set()):
+                self.prepare_contexts(family)
             function = self.enclosing_function(call)
-            if call not in self.context_covered.get(frozenset(family), set()) or function in self.opaque_callbacks:
+            if call not in self.context_covered.get(identity, set()) or function in self.opaque_callbacks:
                 raise
 
     def unrelated_external_consumer(self, call: ast.Call, family: set[ast.ClassDef]) -> bool:
@@ -1618,8 +1938,46 @@ class AttributeFlow:
             "asyncio.create_task", "asyncio.tasks.create_task",
         }
 
+    def forwarding_wrapper_call(self, call: ast.Call) -> bool:
+        """Recognize a ``@wraps(f)`` wrapper forwarding its full call shape."""
+        if (
+            not isinstance(call.func, ast.Name)
+            or len(call.args) != 2
+            or not isinstance(call.args[0], ast.Name)
+            or not isinstance(call.args[1], ast.Starred)
+            or len(call.keywords) != 1
+            or call.keywords[0].arg is not None
+            or not isinstance(call.keywords[0].value, ast.Name)
+        ):
+            return False
+        wrapper = self.enclosing_function(call)
+        if not isinstance(wrapper, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return False
+        positional = [*wrapper.args.posonlyargs, *wrapper.args.args]
+        if (
+            not positional
+            or wrapper.args.vararg is None
+            or wrapper.args.kwarg is None
+            or call.args[0].id != positional[0].arg
+            or not isinstance(call.args[1].value, ast.Name)
+            or call.args[1].value.id != wrapper.args.vararg.arg
+            or call.keywords[0].value.id != wrapper.args.kwarg.arg
+        ):
+            return False
+        binding = self.analysis.bindings.get(call.func)
+        definitions = self.analysis.definitions(binding) if binding is not None else []
+        outer = self.enclosing_function(definitions[0]) if len(definitions) == 1 else None
+        if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return False
+        if self.analysis.parents.get(wrapper) is not outer:
+            return False
+        return any(
+            isinstance(decorator, ast.Call) and self.wraps_call(decorator)
+            for decorator in wrapper.decorator_list
+        )
+
     def verify_call(self, call: ast.Call, family: set[ast.ClassDef]) -> None:
-        if self.descriptor_binding(call) is not None or self.wraps_call(call):
+        if self.forwarding_wrapper_call(call) or self.descriptor_binding(call) is not None or self.wraps_call(call):
             return
         if isinstance(call.func, ast.Attribute):
             receiver = self.value(call.func.value)
@@ -1703,13 +2061,16 @@ class AttributeFlow:
             if self.call_arguments(call, target) is None:
                 raise ValueError(f"Escaping allowlisted attribute receiver: {self.describe(call)}; unverifiable arguments")
 
-    def contained_owners(self, value: Value) -> set[ast.ClassDef]:
+    def contained_owners(self, value: Value) -> frozenset[ast.ClassDef]:
         # Once the monotone solve completes, container contents are stable in
         # ordinary queries. Context-sensitive checks temporarily replace them,
         # so never reuse or populate this cache while visiting a context.
-        cached = getattr(self, "contained_cache", None)
+        cached = cast(
+            dict[Value, frozenset[ast.ClassDef]] | None,
+            getattr(self, "contained_cache", None),
+        )
         if cached is not None and not self.context_active and value in cached:
-            return set(cached[value])
+            return cached[value]
         owners = set(value.owners)
         pending = list(value.containers)
         seen: set[ast.expr] = set()
@@ -1728,13 +2089,12 @@ class AttributeFlow:
             owners.update(items.owners)
             pending.extend(items.containers - seen)
         if cached is not None and not self.context_active:
-            cached[value] = frozenset(owners)
-        return owners
+            result = frozenset(owners)
+            cached[value] = result
+            return result
+        return frozenset(owners)
 
-    def exposes(self, value: Value, family: set[ast.ClassDef]) -> bool:
-        owners = self.contained_owners(value)
-        if not owners:
-            return False
+    def exposed_family(self, family: set[ast.ClassDef]) -> set[ast.ClassDef]:
         key = frozenset(family)
         if key not in self.exposed_owners:
             reachable = set(family)
@@ -1746,7 +2106,11 @@ class AttributeFlow:
                         reachable.add(container)
                         pending.append(container)
             self.exposed_owners[key] = reachable
-        return not owners.isdisjoint(self.exposed_owners[key])
+        return self.exposed_owners[key]
+
+    def exposes(self, value: Value, family: set[ast.ClassDef]) -> bool:
+        owners = self.contained_owners(value)
+        return bool(owners) and not owners.isdisjoint(self.exposed_family(family))
 
     def verify_storage(self, node: ast.AST, family: set[ast.ClassDef]) -> None:
         if not isinstance(node, ast.expr) or isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)):
@@ -1780,7 +2144,7 @@ class AttributeFlow:
                     continue
                 if isinstance(target, ast.Subscript):
                     container = self.value(target.value)
-                    if (container.containers and container.containers <= self.container_values.keys()
+                    if (container.containers and all(item in self.container_values for item in container.containers)
                             and not container.unknown and not container.owners and not container.functions):
                         for item in container.containers:
                             external_owner = self.external_container_owners.get(item)

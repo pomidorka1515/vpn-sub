@@ -50,6 +50,29 @@ __result__ = invoke(Base()), invoke(Child())
         obfuscate_modules({Path("main.py"): source}, ["f:Base:check"], jobs=1)
 
 
+def test_bounded_generic_wrapper_resolves_typed_field_receiver() -> None:
+    source = """
+class Config:
+    def snapshot(self): return "config"
+class Limiter:
+    def snapshot(self): return "limiter"
+class Base:
+    limiter: Limiter
+    def __init__(self): self.limiter = Limiter()
+def make_wrapper[T: Base]():
+    def wrapper(self: T): return self.limiter.snapshot()
+    return wrapper
+base = Base()
+__result__ = Config().snapshot(), make_wrapper()(base)
+"""
+    result, names = allowlisted(source, ["f:Config:snapshot"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == ("config", "limiter")
+    assert "self.limiter.snapshot()" in result
+    assert names["f:Config:snapshot"] != "snapshot"
+
+
 @pytest.mark.parametrize("bound", ["", ": Missing", ": Base | Missing"])
 def test_unresolved_generic_bound_does_not_prove_receiver(bound: str) -> None:
     source = f"""

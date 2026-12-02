@@ -182,7 +182,10 @@ def plan_attributes(
     if analysis.frame_inspection or getattr(analysis.tree, "tainted", False):
         raise ValueError("Cannot rename attributes in a reflective namespace")
     flow = analysis.attribute_flow
-    analysis.used.update(analysis.strings)
+    # Keep attribute name allocation identical to the legacy pass: lexical
+    # identifiers are reserved by the later signature pass, after attributes
+    # have received their names.
+    analysis.reserve_names(include_identifiers=False)
     # A family's first field needs the full storage/escape check. Subsequent
     # fields only need matching attributes and builtin reflection calls. Index
     # those once, preserving tree order (and therefore fail-closed error order).
@@ -209,18 +212,21 @@ def plan_attributes(
                 "getattr", "setattr", "delattr", "hasattr", "vars", "dir"
             }:
                 common.append((index, node))
-    for node in nodes:
-        analysis.used.update(binding.name for binding in analysis.node_bindings(node))
-        if isinstance(node, ast.Attribute):
-            analysis.used.add(node.attr)
-        elif isinstance(node, ast.keyword) and node.arg is not None:
-            analysis.used.add(node.arg)
     selected: dict[tuple[ast.ClassDef, str], str] = {}
     verified_families: set[ast.ClassDef] = set()
+    families: dict[ast.ClassDef, set[ast.ClassDef]] = {}
+    mros: dict[ast.ClassDef, set[ast.ClassDef]] = {}
     for entry, owner, name in targets:
-        family = {cls for cls in analysis.classes if owner in analysis.mro(cls)}
+        family = families.get(owner)
+        if family is None:
+            family = set(analysis.receiver_family(owner))
+            families[owner] = family
+        owner_mro = mros.get(owner)
+        if owner_mro is None:
+            owner_mro = set(analysis.mro(owner))
+            mros[owner] = owner_mro
         safe_hook_calls: set[ast.Call] = set()
-        for cls in family | set(analysis.mro(owner)):
+        for cls in family | owner_mro:
             analysis.check_receiver(cls, name)
             if cls.decorator_list or any(
                 binding.name in {"__slots__", "__setattr__", "__delattr__"}
@@ -258,8 +264,6 @@ def plan_attributes(
         # Escape checks depend on the receiver family, not the selected field.
         # Several fields of the same class can share that whole-tree check.
         verify_family = owner not in verified_families
-        if verify_family:
-            flow.prepare_contexts(family)
         candidates = expressions if verify_family else (
             node for _, node in merge(common, named.get(name, ()), key=itemgetter(0))
         )

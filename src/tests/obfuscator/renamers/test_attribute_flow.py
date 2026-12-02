@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from obfuscator.pipeline import obfuscate_modules
+from obfuscator.pipeline import obfuscate_modules, prepare_tree
 from obfuscator.renamers.allowlist import AllowlistRenamer
 from obfuscator.renamers.attribute_flow import AttributeFlow
 
@@ -314,6 +314,44 @@ __result__ = Config().mutate(read)
     result = obfuscate_modules({Path("main.py"): source}, ["attr:ConfigTransaction:data"], jobs=1)
     namespace: dict[str, Any] = {}
     exec(result.source, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == 7
+
+
+def test_forwarding_decorator_context_tracks_decorated_handler() -> None:
+    source = RECORD + """
+from functools import wraps
+def decorate_factory(value):
+    def decorate(function):
+        @wraps(function)
+        def wrapper(self: Record, *args, **kwargs): return function(self, *args, **kwargs)
+        return wrapper
+    return decorate
+def read(item: Record): return item._value
+read = decorate_factory(1)(read)
+__result__ = record._value
+"""
+    tree = prepare_tree(source, "fixture.py")
+    AllowlistRenamer(tree).apply(["attr:Record:_value"])
+    namespace: dict[str, Any] = {}
+    exec(ast.unparse(tree), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == 7
+
+
+def test_bare_forwarding_decorator_context_tracks_decorated_handler() -> None:
+    source = RECORD + """
+from functools import wraps
+def decorate(function):
+    @wraps(function)
+    def wrapper(self: Record): return function(self)
+    return wrapper
+@decorate
+def read(item: Record): return item._value
+__result__ = record._value
+"""
+    tree = prepare_tree(source, "fixture.py")
+    AllowlistRenamer(tree).apply(["attr:Record:_value"])
+    namespace: dict[str, Any] = {}
+    exec(ast.unparse(tree), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
     assert namespace["__result__"] == 7
 
 

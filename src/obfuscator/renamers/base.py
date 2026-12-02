@@ -867,11 +867,28 @@ class ArgumentRenamer:
     def attribute_hint(self, node: ast.Attribute, seen: set[int]) -> TypeHint:
         receiver = self.value_hint(node.value, seen)
         owners = self.hint_types(receiver, self.enclosing_class(node))
+        member_receiver = receiver
+        if receiver.origin == "parameter" and len(receiver.arguments) == 1:
+            # A nested generic wrapper can receive ``self: T`` even though the
+            # wrapper is not lexically inside the class that bounds ``T``.
+            # Use the complete internal bound for member lookup; otherwise a
+            # typed field such as ``self.limiter`` looks untyped and its
+            # same-spelled methods can be mistaken for selected members on an
+            # unrelated class.
+            bound = self.canonical_hint(receiver.arguments[0])
+            if (
+                not receiver.incomplete
+                and not bound.incomplete
+                and bound.classes
+                and all(path in self.annotation_classes for path in bound.classes)
+            ):
+                owners = self.hint_types(bound, self.enclosing_class(node))
+                member_receiver = bound
         if not owners and isinstance(node.value, ast.Name):
             target = self.binding_target(self.bindings.get(node.value), set())
             if isinstance(target, ast.ClassDef):
                 owners = {target}
-        hints = [self.member_hint(owner, node.attr, seen, receiver) for owner in owners]
+        hints = [self.member_hint(owner, node.attr, seen, member_receiver) for owner in owners]
         if receiver.incomplete or any(
             path not in self.annotation_classes and path != "types.NoneType" for path in receiver.classes
         ):
