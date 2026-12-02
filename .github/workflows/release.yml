@@ -390,7 +390,21 @@ jobs:
           # patch step above, then kept out with the nofollow entries below.
           # _hashlib supplies SHA/MD5 through private OpenSSL; BLAKE2 constructors
           # still require _blake2 even when OpenSSL supports those algorithms.
-          PYTHONPATH=build/release-src python -m nuitka \
+          nuitka_path="$PATH"
+          libpython=""
+          if [ "$RELEASE_LIBC" = musl ]; then
+            # musl ldd resolves extension symbols eagerly outside the interpreter.
+            # Preload its libpython for ldd only, keeping real dependency errors fatal.
+            libpython="$(python -c 'import os, sysconfig; print(os.path.join(sysconfig.get_config_var("LIBDIR"), sysconfig.get_config_var("LDLIBRARY")))')"
+            test -f "$libpython"
+            mkdir -p "$RUNNER_TEMP/nuitka-ldd"
+            ln -s "$GITHUB_WORKSPACE/scripts/musl_ldd.sh" "$RUNNER_TEMP/nuitka-ldd/ldd"
+            nuitka_path="$RUNNER_TEMP/nuitka-ldd:$PATH"
+            test "$(PATH="$nuitka_path" command -v ldd)" = "$RUNNER_TEMP/nuitka-ldd/ldd"
+            pillow_extension="$(python -c 'import PIL._imaging; print(PIL._imaging.__file__)')"
+            VPN_SUB_MUSL_LIBPYTHON="$libpython" "$RUNNER_TEMP/nuitka-ldd/ldd" "$pillow_extension"
+          fi
+          PATH="$nuitka_path" VPN_SUB_MUSL_LIBPYTHON="$libpython" PYTHONPATH=build/release-src python -m nuitka \
             --onefile \
             --onefile-tempdir-spec="{CACHE_DIR}/${{ matrix.name }}/${version}/{PID}_{TIME_US}_{RANDOM}" \
             --onefile-child-grace-time=infinity \

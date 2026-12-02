@@ -294,7 +294,11 @@ Every target includes Discord. `scripts/release_shell.sh` routes common workflow
 steps into the musl builder when needed; Actions/Node remain on Ubuntu. The musl
 image uses normal-GIL CPython 3.14 with shared libpython, so Nuitka uses
 `--static-libpython=no` there; glibc retains `--static-libpython=yes`. The image
-also builds native, checksum-pinned patchelf 0.17.2: Nuitka rejects Alpine's
+uses `scripts/musl_ldd.sh` during Nuitka's dependency scan to preload that
+libpython only for musl `ldd`; Python extensions otherwise have unresolved
+interpreter symbols when inspected outside a running Python process. Dependency
+scan errors remain fatal, and the preload is not used to run release binaries.
+The image also builds native, checksum-pinned patchelf 0.17.2: Nuitka rejects Alpine's
 packaged patchelf 0.18.0. Libpython selection is
 independent of the **libc** linkage: all variants dynamically use the host's libc.
 Nuitka's musl loader/libc copying is explicitly disabled, and
