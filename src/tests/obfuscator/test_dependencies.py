@@ -22,7 +22,15 @@ def test_dependency_list_covers_project_runtime_requirements() -> None:
         project = tomllib.load(file)
     requirements: list[str] = project["project"]["dependencies"]
     names = {re.split(r"[<>=!~;\[ ]", requirement, maxsplit=1)[0] for requirement in requirements}
-    assert set(dependencies._DEPENDENCIES) == names | {"python-minifier", "sqlglot"}
+    assert set(dependencies._DEPENDENCIES) == names | {"python-minifier", "sqlglot", "mypy"}
+
+
+def test_release_installs_obfuscator_build_dependencies() -> None:
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)
+    requirements: list[str] = project["dependency-groups"]["release"]
+    names = {re.split(r"[<>=!~;\[ ]", requirement, maxsplit=1)[0] for requirement in requirements}
+    assert {"python-minifier", "sqlglot", "mypy"} <= names
 
 
 def test_dependency_check_does_not_import_packages(
@@ -53,6 +61,7 @@ def test_cli_reports_missing_dependencies_before_loading_pipeline(tmp_path: Path
     assert "missing required dependencies:" in result.stderr
     assert "discord.py (discord)" in result.stderr
     assert "python-minifier (python_minifier)" in result.stderr
+    assert "mypy (mypy)" in result.stderr
     assert "uv sync --locked" in result.stderr
     assert "Traceback" not in result.stderr
     assert "No application Python modules found" not in result.stderr

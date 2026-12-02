@@ -66,9 +66,10 @@ jobs:
           PYTHONPATH=src uv run --locked python -m obfuscator src build/release-src
           uv run --locked python -m py_compile build/release-src/app.min.py
 
-      - name: checkout lifecycle smoke
+      - name: checkout and flattened source lifecycle smoke
         if: matrix.command == 'pytest'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends redis-server
           uv run --locked python scripts/smoke_async_release.py --checkout
+          uv run --locked python scripts/smoke_async_release.py --source build/release-src/app.min.py

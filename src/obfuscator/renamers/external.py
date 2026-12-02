@@ -4,6 +4,7 @@ import ast
 import builtins
 import inspect
 import re
+import sys
 import typing
 from abc import ABCMeta
 from collections import deque
@@ -201,6 +202,14 @@ class ExternalReturns:
                 hint = source_return(self, function, implementation, receiver)
             finally:
                 self.active_returns.remove(function)
+            module_name, function_name = function.__module__, function.__name__
+            if (
+                not hint
+                and module_name in sys.stdlib_module_names
+                and function.__qualname__ == function_name
+                and vars(import_module(module_name)).get(function_name) is function
+            ):
+                return self.stubs.returned(f"{module_name}.{function_name}", call)
             return TypeHint(origin="awaitable", arguments=(hint,)) if inspect.iscoroutinefunction(function) else hint
         parameters: dict[str, TypeHint] = {}
         if owner is not None:

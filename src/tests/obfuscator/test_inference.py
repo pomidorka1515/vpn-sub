@@ -844,6 +844,23 @@ __result__ = run()
     assert "connection.execute(" in result
 
 
+def test_stdlib_thread_helpers_keep_unrelated_name_attribute() -> None:
+    source = """
+import threading
+class Record:
+    def __init__(self): self.name = 'record'
+main = threading.main_thread()
+current = threading.current_thread()
+thread_name = main.name
+main.name = thread_name
+__result__ = Record().name, current.name
+"""
+    result = obfuscate_modules({Path("main.py"): source}, ["attr:Record:name"], jobs=1)
+    namespace: dict[str, Any] = {}
+    exec(result.source, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"][0] == "record"
+
+
 def test_external_instance_fields_keep_constructor_types() -> None:
     source = """
 import asyncio

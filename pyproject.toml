@@ -45,6 +45,7 @@ release = [
     "zstandard",
     "python-minifier==3.4.0",
     "sqlglot==30.34.0",
+    "mypy==2.4.1",
 ]
 
 [build-system]

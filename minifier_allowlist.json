@@ -72,11 +72,9 @@
 
 	"f:AsyncWebApi:updates:events", "f:AsyncWebApi:updates:account_events", "f:AsyncWebApi:validate_auth_token", "f:AsyncWebApi:_clear_auth_cookies*", "f:AsyncWebApi:validate_credentials*", "f:AsyncWebApi:_validate_username", "f:AsyncWebApi:_sensitive_no_store", "f:AsyncWebApi:_session_asset*",
 	"f:AsyncWebApi:_static*", "f:AsyncWebApi:_page*",
-	"f:AsyncWebApi:password_reset",
 	"f:_browser_strings", "f:builders/json_profiles.py:_build_templates", "f:builders/json_profiles.py:_template_variants",
 	"c:PanelResponse",
 
-	"f:XUiSession:__init__*", "attr:XUiSession:name", "attr:XUiSession:inbounds_list", "attr:XUiSession:mode", "attr:XUiSession:stamp_dir", "attr:XUiSession:address", "attr:XUiSession:local", "attr:XUiSession:port", "attr:XUiSession:base_url", "attr:XUiSession:_api_token", "attr:XUiSession:_headers", "attr:XUiSession:_interval", "attr:XUiSession:_timeout", "attr:XUiSession:verbose", "attr:XUiSession:log", "attr:XUiSession:dead",
-	"attr:XUiSession:_token_rejected", "attr:XUiSession:_owned_transport", "attr:XUiSession:_transport", "attr:XUiSession:_requests", "f:XUiSession:start", "f:XUiSession:check_health",
+	"f:XUiSession:__init__*", "f:XUiSession:check_health",
 	"f:PrimaryLock:start:acquire"
 ]

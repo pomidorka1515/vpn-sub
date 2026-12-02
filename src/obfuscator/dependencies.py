@@ -24,6 +24,7 @@ _DEPENDENCIES: dict[str, str] = {
     "redis": "redis",
     "python-minifier": "python_minifier",
     "sqlglot": "sqlglot",
+    "mypy": "mypy",
 }
 
 

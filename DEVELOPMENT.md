@@ -76,8 +76,8 @@ overlap them. Keep build and test commands sequential, not parallel.
 Ruff targets Python 3.14 and checks code style, modernization, common bugs, and
 banned legacy typing imports. Run `uv run --locked ruff check . --fix` to apply safe
 automatic fixes, then review the diff. CI runs `ruff check .` alongside pytest,
-mypy, and pyright, plus `uv run --locked python scripts/smoke_async_release.py --checkout`
-with `redis-server` installed.
+mypy, and pyright, plus checkout and flattened-source lifecycle smoke tests with
+`redis-server` installed.
 
 **Pass `--no-native-parser` to mypy when on Termux/Android** *(or LD_PRELOAD libpython)*
 
@@ -342,7 +342,9 @@ Use `-d` / `--debug` to add a timestamp and original-name
 comments for renamed classes, functions (including methods), arguments, and
 class-scoped attributes. Variable names are omitted. Debug output adds only
 comments to the normal minified output; executable text is unchanged.
-The build also requires `sqlglot==30.34.0` (included in the dev dependencies).
+The build also requires `sqlglot==30.34.0` and `mypy==2.4.1` (included in the
+development and release dependencies). Mypy's bundled standard-library stubs
+are used to infer return types of native functions without executing them.
 Complete, parser-supported SQLite statements in string literals are minified:
 comments and optional whitespace are removed, while quoted contents, bind
 parameters, required token separators, and one original leading/trailing separator
@@ -352,7 +354,7 @@ The build-only `src/obfuscator/` package and `src/tests/` are always excluded
 from the flattened output. The package exposes `main()` and `obfuscate()`;
 its CLI, pipeline, cleanup, linker, analysis, and renamers live in separate modules.
 Validate generated Python before Nuitka compilation with
-`uv run --locked python scripts/smoke_async_release.py --source build/app.min.py`.
+`uv run --locked python scripts/smoke_async_release.py --source build/release-src/app.min.py`.
 This uses disposable loopback dependencies and verifies serving, bundled frontend
 resources, SQLite, shutdown, and restart without using deployment state.
 The CLI reports build stages and elapsed time on stderr as the build runs, ending
@@ -524,10 +526,11 @@ Explicit `typing.cast` shapes survive removal of the runtime cast. Captured
 builtin aliases (including folded static/class method decorators) retain their
 binding semantics. External Python factories without return annotations can
 supply closed constructor/local/tuple return shapes from inspected source.
-Native functions can use the stdlib stubs bundled with the pinned development
+Native functions and unannotated top-level standard-library module functions whose source
+does not establish a return type can use the stdlib stubs bundled with the pinned build
 `mypy` dependency: stubs are parsed, not imported, and every overload compatible
 with the supplied argument names/count must have a known result. Missing stubs,
-unsupported generic returns, recursive or opaque source paths remain unknown.
+unsupported generic returns, and other recursive or opaque source paths remain unknown.
 For external methods, statically proven literal arguments can select a stub
 overload in declaration order; native inherited method and context-manager results
 also follow stub annotations. Unmatched or uncertain alternatives are not guessed.

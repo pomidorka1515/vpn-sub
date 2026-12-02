@@ -1483,6 +1483,7 @@ dev = [
     { name = "types-requests" },
 ]
 release = [
+    { name = "mypy" },
     { name = "nuitka" },
     { name = "ordered-set" },
     { name = "python-minifier" },
@@ -1524,6 +1525,7 @@ dev = [
     { name = "types-requests", specifier = "==2.33.0.20261030" },
 ]
 release = [
+    { name = "mypy", specifier = "==2.4.1" },
     { name = "nuitka", specifier = ">=4,<5" },
     { name = "ordered-set" },
     { name = "python-minifier", specifier = "==3.4.0" },
