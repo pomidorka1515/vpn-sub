@@ -1760,11 +1760,11 @@ class AttributeFlow:
             # decorator applications (Route.register uses this form).  Their
             # returned decorator is an ordinary local callback and needs the
             # same context treatment as ``@factory(...)``.
-            targets = self.decorator_target_values.get(node.func)
-            if targets is None:
-                targets = self.value(node.func).functions
-                self.decorator_target_values[node.func] = targets
-            for target in targets:
+            decorator_targets = self.decorator_target_values.get(node.func)
+            if decorator_targets is None:
+                decorator_targets = self.value(node.func).functions
+                self.decorator_target_values[node.func] = decorator_targets
+            for target in decorator_targets:
                 if target.bound:
                     continue
                 parameters = self.call_arguments(node, target)
@@ -1788,8 +1788,8 @@ class AttributeFlow:
                     for callback in callbacks
                 ):
                     continue
-                targets = tuple(self.targets(candidate).functions)
-                candidates.append((candidate, supplied_owners, callbacks, targets))
+                candidate_targets = tuple(self.targets(candidate).functions)
+                candidates.append((candidate, supplied_owners, callbacks, candidate_targets))
             self.context_candidates = candidates
         reachable = self.exposed_family(family)
         for candidate, supplied_owners, callbacks, targets in self.context_candidates:
@@ -1808,11 +1808,11 @@ class AttributeFlow:
         # indistinguishable from an opaque consumer of an allowlisted field.
         for decorated in self.decorated_functions:
             for decorator in decorated.decorator_list:
-                targets = self.decorator_target_values.get(decorator)
-                if targets is None:
-                    targets = self.value(decorator).functions
-                    self.decorator_target_values[decorator] = targets
-                if not targets:
+                decorator_targets = self.decorator_target_values.get(decorator)
+                if decorator_targets is None:
+                    decorator_targets = self.value(decorator).functions
+                    self.decorator_target_values[decorator] = decorator_targets
+                if not decorator_targets:
                     continue
                 key = decorated, decorator
                 synthetic = self.decorator_calls.get(key)
@@ -1826,7 +1826,7 @@ class AttributeFlow:
                         continue
                     callback = callback_expr
                 self.values[callback] = Value(functions=frozenset({CallableValue(decorated)}))
-                for target in targets:
+                for target in decorator_targets:
                     if target.bound or target.function not in self.local_functions:
                         continue
                     parameters = self.call_arguments(synthetic, target)

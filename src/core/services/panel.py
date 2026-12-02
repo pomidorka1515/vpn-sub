@@ -12,13 +12,13 @@ from app_runtime.tasks import TaskRegistry
 from custom_types import (
     ClientListResponse,
     ClientTraffic,
-    Inbound,
     OnlineStatus,
     PanelClient,
     ServerMetricsResponse,
 )
 from errors import PanelRejectedError, PanelUnavailableError
 from session.cache import GenerationCache
+from session.parsing import parse_inbound
 from session.stamp import stamp_path
 
 from ..common import BaseService
@@ -26,6 +26,7 @@ from ..common import BaseService
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
+    from custom_types import Inbound
     from session.client import XUiSession
     from session.transport import PanelResponse
 
@@ -215,7 +216,7 @@ class PanelService(BaseService):
                 raise PanelUnavailableError(f"Panel {panel.name} inbound query failed") from None
             try:
                 rows = cast(list[dict[str, object]], data["obj"])
-                inbounds = [from_dict(Inbound, row) for row in rows]
+                inbounds = [parse_inbound(row) for row in rows]
                 return [
                     row
                     for row in inbounds

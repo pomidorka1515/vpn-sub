@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from errors import PanelRejectedError, PanelUnavailableError
-from tests.support.panels import FakePanel, make_panel_client, panel_client
+from tests.support.panels import FakePanel, make_inbound, make_panel_client, panel_client
 from tests.support.subscriptions import make_subscription
 from tests.support.users import USER_UUID, create_alice
 
@@ -35,6 +35,19 @@ def _status_obj() -> dict[str, JsonValue]:
         "publicIP": {"ipv4": "1.1.1.1", "ipv6": "::1"},
         "appStats": {"threads": 1, "mem": 2, "uptime": 3},
     }
+
+
+@pytest.mark.asyncio
+async def test_getinbounds_accepts_null_client_stats(subscription: Subscription) -> None:
+    row: dict[str, JsonValue] = asdict(make_inbound(1))
+    row["clientStats"] = None
+    panel = FakePanel(get_payload={"success": True, "msg": "", "obj": [row]})
+    client = await panel_client(subscription, panel)
+
+    inbounds = await subscription.panel_svc.getinbounds(client)
+
+    assert len(inbounds) == 1
+    assert inbounds[0].clientStats == []
 
 
 @pytest.mark.asyncio

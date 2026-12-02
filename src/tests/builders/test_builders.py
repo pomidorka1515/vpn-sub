@@ -372,9 +372,9 @@ def test_link_array_encodes_profile_fragment(
     lines = base64.b64decode(encoded).decode("utf-8").splitlines()
     assert len(lines) == 1
     fragment = urllib.parse.urlsplit(lines[0]).fragment
-    escaped_flag = "%F0%9F%87%A9%F0%9F%87%AA%20%0A%25%2F" if is_happ else ""
+    escaped_flag = urllib.parse.quote(profile["flag"] + ("" if is_happ else " "), safe="")
     assert fragment == escaped_flag + escaped
-    assert urllib.parse.unquote(fragment) == (profile["flag"] if is_happ else "") + name
+    assert urllib.parse.unquote(fragment) == profile["flag"] + ("" if is_happ else " ") + name
 
 
 def _json_template() -> ProfileTemplate:
@@ -659,7 +659,7 @@ async def test_subscription_json_respects_profile_eligibility(
     subscription.res.lang_cfg.view.assert_not_called()
     assert link_response.headers["Cache-Control"] == "private, no-store"
     links = base64.b64decode(await link_response.get_data()).decode("utf-8").splitlines()
-    assert [link.rsplit("#", 1)[1] for link in links] == expected_names
+    assert [urllib.parse.unquote(link.rsplit("#", 1)[1]).strip() for link in links] == expected_names
 
 
 @pytest.mark.asyncio

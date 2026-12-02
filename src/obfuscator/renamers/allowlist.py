@@ -421,6 +421,7 @@ class AllowlistRenamer(ArgumentRenamer):
             if cached is not None:
                 return cached
         inherited = self.super_bindings(node)
+        result: set[Binding]
         if inherited is not None:
             result = inherited
         else:

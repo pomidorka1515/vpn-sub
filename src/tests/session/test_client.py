@@ -233,6 +233,8 @@ INVALID_HEALTH_PAYLOADS: list[JsonValue] = [
     {"success": True, "obj": [inbound_row(), {"id": 2}]},
     {"success": True, "obj": [inbound_row() | {"port": "443"}]},
     {"success": True, "obj": [inbound_row() | {"clientStats": [{}]}]},
+    {"success": True, "obj": [inbound_row() | {"clientStats": {}}]},
+    {"success": True, "obj": [inbound_row() | {"clientStats": ""}]},
     {"success": 1, "obj": []},
     {"success": "true", "obj": []},
 ]
@@ -262,7 +264,7 @@ async def test_invalid_inbound_health_does_not_recover(payload: JsonValue) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rows", [[], [inbound_row()]])
+@pytest.mark.parametrize("rows", [[], [inbound_row()], [inbound_row() | {"clientStats": None}]])
 async def test_valid_inbound_health_recovers(rows: list[JsonValue]) -> None:
     panel = client(
         FakePanelTransport(TimeoutError(), PanelResponse.from_json({"success": True, "obj": rows})),

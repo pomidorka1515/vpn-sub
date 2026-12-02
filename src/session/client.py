@@ -8,14 +8,13 @@ from typing import TYPE_CHECKING, Literal, Unpack
 from urllib.parse import urlsplit
 
 import aiohttp
-from dacite import from_dict
 from multidict import CIMultiDict
 
 from app_runtime.tasks import TaskRegistry
-from custom_types import Inbound
 from loggers import Logger, color_status
 from obfuscator import no_rename
 
+from .parsing import parse_inbound
 from .transport import AiohttpPanelTransport, PanelResponse
 
 if TYPE_CHECKING:
@@ -229,7 +228,7 @@ class XUiSession:
                 if not isinstance(row, dict):
                     self._mark_dead("invalid health response")
                     return
-                from_dict(Inbound, row)
+                parse_inbound(row)
         except Exception:
             self._mark_dead("invalid health response")
             return
