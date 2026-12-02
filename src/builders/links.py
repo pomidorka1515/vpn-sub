@@ -37,7 +37,9 @@ def _build_templates(cfg: AppConfig) -> tuple[tuple[_LinkTemplate, ...], ...]:
             profiles: list[_LinkTemplate] = []
             for profile in cfg["profiles"].values():
                 link = profile["masterLink"]
-                name = (profile["flag"] if is_happ else "") + profile["name"][lang_index]
+                # append a space after it for non-happ clients, looks better
+                flag = profile["flag"] + ("" if is_happ else " ")
+                name = flag + profile["name"][lang_index]
                 link = link.replace("NAME", urllib.parse.quote(name, safe=""))
                 if "EXTRA" in link:
                     extra_data = profile["xhttpExtra"]
