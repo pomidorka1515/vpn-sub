@@ -7,6 +7,12 @@ from errors import MigrationError
 
 from .admin import ADMIN_SCHEMA
 from .common import ConnectionMixin
+from .device_migration import (
+    DEVICE_BASELINES_SCHEMA,
+    DEVICE_SCHEMA,
+    USER_SCHEMA,
+    migrate_legacy_devices,
+)
 from .users import USAGE_MAIN_RECOVERY, USAGE_SWEEP_PREDICATE, USAGE_WHITELIST_RECOVERY
 
 USAGE_BASELINES_SCHEMA = (
@@ -128,9 +134,43 @@ SCHEMA_STATEMENTS = (
     *ADMIN_SCHEMA,
 )
 
+DEVICE_USAGE_CACHE_SCHEMA = (
+    *USAGE_CACHE_SCHEMA[1:3],
+    """CREATE TRIGGER usage_dirty_update AFTER UPDATE OF bw_limit_gb, wl_limit_gb ON users
+       WHEN (OLD.bw_limit_gb = 0) != (NEW.bw_limit_gb = 0)
+           OR (OLD.wl_limit_gb = 0) != (NEW.wl_limit_gb = 0) BEGIN
+           INSERT INTO usage_dirty VALUES (NEW.username) ON CONFLICT DO NOTHING;
+           DELETE FROM usage_baselines WHERE account_id = NEW.account_id AND (
+               (NEW.bw_limit_gb = 0 AND kind IN ('main', 'main_reset')) OR
+               (NEW.wl_limit_gb = 0 AND kind IN ('whitelist', 'whitelist_reset'))
+           );
+       END""",
+    *USAGE_CACHE_SCHEMA[4:],
+)
+
+# The old statements remain available for upgrading earlier versions. A fresh
+# database follows the same transactional v10 -> v11 path as an existing one.
+CURRENT_SCHEMA_STATEMENTS = (
+    USER_SCHEMA,
+    *(
+        statement
+        for statement in SCHEMA_STATEMENTS[1:]
+        if statement
+        not in {
+            "CREATE INDEX idx_users_token ON users(token)",
+            *USAGE_BASELINES_SCHEMA,
+            *USAGE_CACHE_SCHEMA,
+        }
+    ),
+    *DEVICE_SCHEMA,
+    "CREATE TABLE usage_dirty (username TEXT PRIMARY KEY) WITHOUT ROWID",
+    *DEVICE_BASELINES_SCHEMA,
+    *DEVICE_USAGE_CACHE_SCHEMA,
+)
+
 
 class SchemaMixin(ConnectionMixin):
-    SCHEMA_VERSION = 10
+    SCHEMA_VERSION = 11
 
     async def initialize(self) -> None:
         async with self.transaction(immediate=True) as conn:
@@ -166,7 +206,7 @@ class SchemaMixin(ConnectionMixin):
                     ) from None
                 for statement in SCHEMA_STATEMENTS:
                     await conn.execute(statement)
-                version = self.SCHEMA_VERSION
+                version = 10
             if version == 1:
                 await conn.execute(
                     "UPDATE bandwidth_snapshots SET up = max(up, 0), down = max(down, 0), wl_up = max(wl_up, 0), wl_down = max(wl_down, 0)",
@@ -296,6 +336,11 @@ class SchemaMixin(ConnectionMixin):
             if version == 9:
                 for statement in USAGE_CACHE_SCHEMA:
                     await conn.execute(statement)
+                version = 10
+            if version == 10:
+                await migrate_legacy_devices(conn)
+                for statement in DEVICE_USAGE_CACHE_SCHEMA:
+                    await conn.execute(statement)
             # Additive query acceleration, also installed for restored databases.
             await conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_users_usage_sweep ON users(username) WHERE "
@@ -305,3 +350,5 @@ class SchemaMixin(ConnectionMixin):
                 "UPDATE schema_version SET version = ? WHERE id = 1",
                 (self.SCHEMA_VERSION,),
             )
+            if await conn.row("PRAGMA foreign_key_check") is not None:
+                raise MigrationError("database migration failed foreign key validation") from None

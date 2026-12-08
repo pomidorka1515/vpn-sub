@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from backuputil import publish_backup
 
-from .schema import SCHEMA_STATEMENTS, SchemaMixin
+from .schema import CURRENT_SCHEMA_STATEMENTS, SCHEMA_STATEMENTS, SchemaMixin
 
 if TYPE_CHECKING:
     from loggers import Logger
@@ -34,7 +34,7 @@ def _validate_snapshot(snapshot: sqlite3.Connection) -> None:
     # Derive the current table/column contract from the schema used at startup.
     # Earlier versions lack columns added by the corresponding migrations.
     with contextlib.closing(sqlite3.connect(":memory:")) as reference:
-        for statement in SCHEMA_STATEMENTS:
+        for statement in CURRENT_SCHEMA_STATEMENTS if version >= 11 else SCHEMA_STATEMENTS:
             reference.execute(statement)
         tables = reference.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         actual_tables = {

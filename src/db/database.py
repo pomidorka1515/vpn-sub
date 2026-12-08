@@ -140,7 +140,14 @@ class Database(
             self._writer = await self._open()
             # Initialization owns the writer before admission is published.
             self._ready = True
-            await self.initialize()
+            # SQLite requires foreign keys to be disabled outside the transaction
+            # while the legacy users table is rebuilt. initialize() checks every
+            # foreign key before commit; no readers or application work are admitted.
+            await Connection(self._writer).execute("PRAGMA foreign_keys = OFF")
+            try:
+                await self.initialize()
+            finally:
+                await Connection(self._writer).execute("PRAGMA foreign_keys = ON")
             for index in range(self._read_count):
                 self._readers.append(await self._open(reader=True))
                 self._read_slots.put_nowait(index)

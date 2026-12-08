@@ -22,7 +22,7 @@ from config.backup import (
 )
 from db import Database
 from db.backup import do_backup, instance_backup_dir, prune_backups
-from db.schema import SCHEMA_STATEMENTS, SchemaMixin
+from db.schema import CURRENT_SCHEMA_STATEMENTS, SCHEMA_STATEMENTS, SchemaMixin
 from loggers import Logger
 from tests.support.schema import drop_usage_cache_schema
 
@@ -37,7 +37,7 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
             "INSERT INTO schema_version VALUES (1, ?)", (SchemaMixin.SCHEMA_VERSION,)
         )
-        for statement in SCHEMA_STATEMENTS:
+        for statement in CURRENT_SCHEMA_STATEMENTS:
             connection.execute(statement)
 
 
