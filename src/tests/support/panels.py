@@ -160,7 +160,7 @@ class FakePanel:
             payload: dict[str, JsonValue] = (
                 self._status_payload
                 if self._status_payload is not None
-                else {"success": True, "msg": "", "obj": {}}
+                else {"success": True, "msg": "", "obj": {"panelVersion": "3.10.0"}}
             )
             return json_http(payload, self._status_status)
         if self._get_error is not None:

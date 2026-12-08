@@ -20,7 +20,9 @@ __all__ = (
     "NoPanelsConfiguredError",
     "NotFoundError",
     "PanelRejectedError",
+    "PanelTooOldError",
     "PanelUnavailableError",
+    "PanelVersionCheckError",
     "ReadOnlyConfigError",
     "SchemaValidationError",
     "UnsupportedPlatformError",
@@ -154,6 +156,16 @@ class MigrationError(DatabaseError):
 @no_rename
 class XUiSessionError(AppError):
     pass
+
+
+@no_rename
+class PanelTooOldError(XUiSessionError):
+    """The panel reports a release older than the supported minimum."""
+
+
+@no_rename
+class PanelVersionCheckError(XUiSessionError):
+    """The panel version could not be established during startup."""
 
 
 @no_rename

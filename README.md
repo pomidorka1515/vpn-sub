@@ -88,7 +88,7 @@ Designed to run on one small Linux VPS.
 
 - 64-bit Linux (amd64 or aarch64), with a compatible glibc or musl; see [Binaries](#binaries)
 - Local Redis on the same box; the app pings it at startup and exits if it is down
-- 3x-ui v3 panels with admin-scoped API tokens
+- 3x-ui 3.10.0 or newer panels with admin-scoped API tokens
 - Release binaries need no Python on the host; the v6 profile migration requires Python 3.14
 
 ## Setup
@@ -174,9 +174,13 @@ Each panel in `3xui.*` authenticates with an **admin-scoped API token**
    in the logs and the admin-bot health alert — reissue the token in the panel
    and update the config; there is no auto-recovery.
 
-This service targets the 3x-ui **v3 clients-first API** (`/panel/api/clients/*`,
+This service requires **3x-ui 3.10.0 or newer** and targets its clients-first API (`/panel/api/clients/*`,
 one client per user with `email == username`). There is no automatic update
 path from 3x-ui 2.x: you need a clients-first panel already.
+
+At startup vpn-sub checks every configured panel's reported version before
+recovery or panel writes. Startup fails if a panel is older than 3.10.0.
+Developer builds (dev-xxxxx) are allowed unconditionally and log a warning.
 
 ### Systemd service
 
@@ -542,7 +546,7 @@ Discord starts and stops with the main process, whether managed by systemd or Su
   failures still return 503.
 - Not highly available. Panel, database, and bots all live on the same box. A
   dead panel stays dead until you reissue the token and update config.
-- 3x-ui v3 clients-first API only (`/panel/api/clients/*`, `email == username`).
+- 3x-ui 3.10.0+ clients-first API only (`/panel/api/clients/*`, `email == username`).
   Earlier panel versions are not supported. No other panel software.
 - Personal project. Untagged `main` is rolling development.
 - Direct binds are blocked when `REQUIRE_PROXY=1`. TLS and public exposure

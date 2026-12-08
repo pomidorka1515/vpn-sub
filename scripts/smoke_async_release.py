@@ -68,6 +68,7 @@ async def smoke(command: Sequence[str], directory: Path, *, checkout: bool) -> N
                     "success": True,
                     "msg": "",
                     "obj": {
+                        "panelVersion": "3.10.0",
                         "cpu": 0,
                         "cpuCores": 1,
                         "logicalPro": 1,

@@ -13,7 +13,7 @@ from app import AppOptions, AppPaths, create_application, verbose_overrides
 from app_runtime.lifecycle import RuntimeState
 from app_runtime.rate_limit import AsyncRateLimiter
 from bots.discord.host import SharedDiscordClient
-from errors import SchemaValidationError, ValidationError
+from errors import PanelTooOldError, PanelVersionCheckError, SchemaValidationError, ValidationError
 from fonts import FONT_FILES, font_version
 from tests.support.api import OpenRedis
 from tests.support.paths import REPO_ROOT
@@ -41,6 +41,7 @@ async def test_database_reader_count_at_startup(
     paths: AppPaths, configured: int | None, expected: int
 ) -> None:
     document = json.loads(paths.config.read_text())
+    document["3xui"] = {}
     if configured is not None:
         document["db_connections"] = configured
     paths.config.write_text(json.dumps(document))
@@ -55,6 +56,63 @@ async def test_database_reader_count_at_startup(
     try:
         assert runtime.dependencies.db._read_count == expected
         assert len(runtime.dependencies.db._readers) == expected
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whitelist", [False, True])
+@pytest.mark.parametrize("version", ["3.9.9", None])
+async def test_startup_checks_all_panels_before_recovery_and_unwinds(
+    paths: AppPaths, monkeypatch: pytest.MonkeyPatch, whitelist: bool, version: str | None
+) -> None:
+    from core import Subscription
+    from tests.support.panels import FakePanel, PanelTransport
+
+    document = json.loads(paths.config.read_text())
+    section = next(iter(document["3xui"].values()))
+    document["3xui"]["second"] = {**section, "name": "second", "whitelist": whitelist}
+    paths.config.write_text(json.dumps(document))
+    good = FakePanel()
+    bad = FakePanel(status_payload={"success": True, "obj": {"panelVersion": version}})
+    panels = iter((good, bad))
+    recovered: list[bool] = []
+
+    async def recover(subscription: Subscription) -> None:
+        del subscription
+        recovered.append(True)
+
+    monkeypatch.setattr(Subscription, "start", recover)
+    error = PanelTooOldError if version else PanelVersionCheckError
+    with pytest.raises(error, match="second"):
+        await create_application(
+            paths,
+            AppOptions(
+                start_background=False,
+                start_bots=False,
+                limiter=AsyncRateLimiter("redis://test", client=OpenRedis()),
+                panel_transport_factory=lambda: PanelTransport(next(panels)),
+            ),
+        )
+    assert not recovered
+    assert len(good.gets) == 1
+    assert good.gets[0].endswith("/panel/api/server/status")
+    assert len(bad.gets) == 1
+    assert bad.gets[0].endswith("/panel/api/server/status")
+
+    # A second startup can acquire the same lock after failed composition.
+    runtime = await create_application(
+        paths,
+        AppOptions(
+            start_background=False,
+            start_bots=False,
+            limiter=AsyncRateLimiter("redis://test", client=OpenRedis()),
+            panel_transport_factory=lambda: PanelTransport(FakePanel()),
+        ),
+    )
+    try:
+        assert runtime.ready
+        assert recovered == [True]
     finally:
         await runtime.stop()
 

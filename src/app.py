@@ -12,6 +12,7 @@ from app_runtime.composition import PrimaryLock, build_panels
 from app_runtime.interfaces import OwnedResource
 from app_runtime.lifecycle import Runtime
 from app_runtime.offload import OffloadServices
+from app_runtime.panel_version import check_panel_version
 from app_runtime.rate_limit import AsyncRateLimiter
 from app_runtime.settings import AppOptions, AppPaths, PanelTransportFactory, verbose_overrides
 from app_runtime.tasks import MutationRegistry, TaskRegistry
@@ -143,6 +144,7 @@ async def create_application(
         panels, whitelist = build_panels(cfg, paths, options, verbose="panels" in overrides)
         for panel in [*panels, *([whitelist] if whitelist else [])]:
             await open_resource(OwnedResource(f"panel:{panel.name}", panel), panel.log)
+            await check_panel_version(panel)
         sub = Subscription(
             cfg=cfg,
             lang_cfg=lang,
