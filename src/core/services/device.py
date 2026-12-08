@@ -66,15 +66,27 @@ class DeviceService(BaseService):
         if any(ord(char) < 32 or ord(char) == 127 for char in label):
             raise ValidationError("Device name contains control characters") from None
 
-    async def targets(self, *, work: WorkClass = "foreground") -> tuple[str, ...]:
+    async def targets(
+        self, *, work: WorkClass = "foreground", retiring: bool = False
+    ) -> tuple[str, ...]:
         self.require_panels()
         if len({panel.name for panel in self.panels}) != len(self.panels):
             raise ConflictError("Panel identities are ambiguous") from None
 
         async def target(panel: XUiSession) -> str:
-            ids = sorted(
-                row.id for row in await self.panel_svc.getinbounds(panel) if row.protocol == "vless"
-            )
+            ids: list[int] | None
+            try:
+                ids = sorted(
+                    row.id
+                    for row in await self.panel_svc.getinbounds(panel)
+                    if row.protocol == "vless"
+                )
+            except Exception:
+                if not retiring:
+                    raise
+                # Deletion can reserve the original panel identity while it is
+                # offline. Unknown membership is not proof of absent counters.
+                ids = None
             return json.dumps(
                 {
                     "name": panel.name,
@@ -87,8 +99,8 @@ class DeviceService(BaseService):
 
         return tuple(await self.panel_svc.map_panels(self.panels, target, work=work))
 
-    def _panels(self, operation: DeviceOperation) -> list[tuple[XUiSession, list[int]]]:
-        result: list[tuple[XUiSession, list[int]]] = []
+    def _panels(self, operation: DeviceOperation) -> list[tuple[XUiSession, list[int] | None]]:
+        result: list[tuple[XUiSession, list[int] | None]] = []
         for value in operation.targets:
             target = json.loads(value)
             matches = [
@@ -112,6 +124,81 @@ class DeviceService(BaseService):
     async def require_recovered(self, username: str) -> None:
         if await self.intents.operations(username):
             raise ConflictError("Account requires device operation recovery") from None
+
+    @panel_mutation
+    async def restrict_user(
+        self,
+        username: str,
+        *,
+        work: WorkClass = "background",
+        disable_pending: bool = True,
+    ) -> None:
+        """Apply restrictions even when provisioning/retirement cannot recover.
+
+        Never enable or create here. Pending generations may still exist on a
+        reachable panel while another panel blocks forward recovery.
+        """
+        async with self.db.connection() as conn:
+            account = await conn.row("SELECT account_id FROM users WHERE username = ?", (username,))
+            if account is None:
+                raise NotFoundError("User not found") from None
+            devices = await conn.rows("SELECT * FROM devices WHERE account_id = ?", (account[0],))
+        operations = await self.intents.operations(username)
+        identities: dict[str, set[str]] = {}
+        for device in devices:
+            if device["state"] == "active":
+                identities.setdefault(str(device["panel_email"]), set()).add(str(device["uuid"]))
+
+        async def restrict(panel: XUiSession) -> None:
+            enabled = await self._enabled(str(account[0]), panel)
+            if enabled and not disable_pending:
+                return
+            panel_identities = (
+                {} if enabled else {email: set(uuids) for email, uuids in identities.items()}
+            )
+            for operation in operations:
+                targets = [json.loads(value) for value in operation.targets]
+                if not any(
+                    target["name"] == panel.name
+                    and target["url"] == panel.base_url
+                    and target["whitelist"] == (panel == self.whitelist_panel)
+                    for target in targets
+                ):
+                    continue
+                # Reserved creates have not passed foreign-identity preflight.
+                for credentials in (
+                    operation.old,
+                    operation.new
+                    if operation.phase == "applying" or operation.kind == "reset"
+                    else None,
+                ):
+                    if credentials is not None:
+                        panel_identities.setdefault(credentials["panel_email"], set()).add(
+                            credentials["uuid"]
+                        )
+            failed = False
+            for email, uuids in panel_identities.items():
+                try:
+                    client = await self.panel_svc.get_client(panel, email)
+                    if client is None:
+                        continue
+                    if client.uuid not in uuids:
+                        raise ConflictError(
+                            "Device panel identity belongs to another client"
+                        ) from None
+                    if client.enable:
+                        await self._post(
+                            panel, "panel/api/clients/bulkDisable", {"emails": [email]}
+                        )
+                    current = await self.panel_svc.get_client(panel, email)
+                    if current is not None and (current.uuid not in uuids or current.enable):
+                        raise PanelUnavailableError("Device restriction is not verified") from None
+                except Exception:
+                    failed = True
+            if failed:
+                raise PanelUnavailableError("Account restriction remains pending") from None
+
+        await self.panel_svc.map_panels(self.panels, restrict, work=work)
 
     async def _post(self, panel: XUiSession, route: str, body: Mapping[str, JsonValue]) -> None:
         # Never pass panel messages through: they can echo credentials or emails.
@@ -227,7 +314,7 @@ class DeviceService(BaseService):
         self,
         operation: DeviceOperation,
         panel: XUiSession,
-        inbound_ids: list[int],
+        inbound_ids: list[int] | None,
         *,
         retire_only: bool = False,
     ) -> None:
@@ -245,7 +332,7 @@ class DeviceService(BaseService):
         if (
             operation.old is not None
             and client is None
-            and inbound_ids
+            and (inbound_ids is None or inbound_ids)
             and await self.db.get_metadata(checkpoint) is None
         ):
             raise PanelUnavailableError(
@@ -280,6 +367,8 @@ class DeviceService(BaseService):
             return
         if operation.new is None:
             raise ConflictError("Pending device identity is invalid") from None
+        if inbound_ids is None:
+            raise ConflictError("Device provisioning requires known inbound targets") from None
         enabled = await self._enabled(operation.account_id, panel)
         payload = ClientPayload(
             email=email,
@@ -338,6 +427,21 @@ class DeviceService(BaseService):
         self, operation: DeviceOperation, *, work: WorkClass = "foreground"
     ) -> None:
         panels = self._panels(operation)
+
+        async def verify_targets(panel: XUiSession) -> None:
+            if operation.kind in {"delete", "account_delete"} or operation.phase == "rollback":
+                return
+            await self.panel_svc.invalidate_inbounds(panel)
+            available = {
+                row.id for row in await self.panel_svc.getinbounds(panel) if row.protocol == "vless"
+            }
+            required = next(values for candidate, values in panels if candidate == panel)
+            if required is None or not set(required) <= available:
+                raise ConflictError(
+                    "Pending device operation requires its original inbounds"
+                ) from None
+
+        await self.panel_svc.map_panels([panel for panel, _ in panels], verify_targets, work=work)
         if operation.phase == "reserved" and operation.kind in {"create", "account_create"}:
             # The durable preflight phase prevents a collision on a later panel
             # from following writes on an earlier one. Retries after writes are
@@ -389,6 +493,9 @@ class DeviceService(BaseService):
     ) -> None:
         try:
             await self._apply(operation, work=work)
+            # Final retiring samples can exhaust the shared allowance. Enforce
+            # that restriction on the other slots before publishing completion.
+            await self.restrict_user(username, work=work, disable_pending=False)
         except ConflictError:
             raise
         except Exception:
@@ -415,7 +522,7 @@ class DeviceService(BaseService):
     @panel_mutation
     async def delete_device(self, username: str, device_id: str) -> None:
         operation_id = await self.intents.reserve_retirement(
-            username, device_id, "delete", await self.targets()
+            username, device_id, "delete", await self.targets(retiring=True)
         )
         operation = next(
             item for item in await self.intents.operations(username) if item.id == operation_id
@@ -476,17 +583,25 @@ class DeviceService(BaseService):
     async def delete_account(self, username: str) -> None:
         operations = await self.intents.operations(username)
         if not operations:
-            await self.intents.reserve_account_delete(username, await self.targets())
+            await self.intents.reserve_account_delete(username, await self.targets(retiring=True))
             operations = await self.intents.operations(username)
         if not operations or any(item.kind != "account_delete" for item in operations):
             raise ConflictError("Account requires device operation recovery") from None
         self.invalidate_tokens({item.old["token"] for item in operations if item.old is not None})
+        # Revoking slots are disabled on every reachable original target before
+        # counter settlement or inbound discovery can block their removal.
+        restriction_failed = False
         try:
-            for operation in operations:
-                await self._apply(operation)
-        except ConflictError:
-            raise
+            await self.restrict_user(username)
         except Exception:
+            restriction_failed = True
+        failed = False
+        for operation in operations:
+            try:
+                await self._apply(operation)
+            except Exception:
+                failed = True
+        if failed or restriction_failed:
             raise PanelUnavailableError("Account deletion is pending device recovery") from None
         await self.intents.finish(operations[0])
         await self.audit_svc.audit_committed(name="user_delete", info={"username": username})
@@ -516,6 +631,8 @@ class DeviceService(BaseService):
             ]
         for username in names:
             try:
+                await self.db.set_metadata(f"user_sync_pending:{username}", "enabled")
+                await self.restrict_user(username)
                 await self.recover_user(username)
             except Exception:
                 # Do not log exceptions or durable payloads: upstream failures
@@ -536,21 +653,69 @@ class DeviceService(BaseService):
             )
         from db.device_intents import DeviceOperation
 
-        targets = await self.targets(work=work)
-        for device in devices:
-            credentials = {key: str(device[key]) for key in ("panel_email", "token", "uuid")}
-            operation = DeviceOperation(
-                id="",
-                account_id=str(account[0]),
-                device_id=str(device["id"]),
-                kind="reconcile",
-                generation=int(device["generation"]),
-                phase="applying",
-                targets=targets,
-                old=None,
-                new=credentials,
+        await self.db.set_metadata(
+            f"user_sync_pending:{username}",
+            json.dumps({"pending": [panel.name for panel in self.panels], "verified": []}),
+        )
+        # Restrictions must not depend on inbound discovery succeeding. A failed
+        # panel/slot must not prevent enforcement on the other reachable slots.
+        restriction_failed = False
+        try:
+            await self.restrict_user(username, work=work)
+        except Exception:
+            restriction_failed = True
+
+        async def reconcile(panel: XUiSession) -> None:
+            await self.panel_svc.invalidate_inbounds(panel)
+            ids = [
+                row.id for row in await self.panel_svc.getinbounds(panel) if row.protocol == "vless"
+            ]
+            failed = False
+            for device in devices:
+                credentials = {key: str(device[key]) for key in ("panel_email", "token", "uuid")}
+                operation = DeviceOperation(
+                    id="",
+                    account_id=str(account[0]),
+                    device_id=str(device["id"]),
+                    kind="reconcile",
+                    generation=int(device["generation"]),
+                    phase="applying",
+                    targets=(),
+                    old=None,
+                    new=credentials,
+                )
+                try:
+                    await self._apply_panel(operation, panel, ids)
+                except Exception:
+                    failed = True
+            if failed:
+                raise PanelUnavailableError(
+                    "Account panel reconciliation remains pending"
+                ) from None
+
+        outcomes = await self.panel_svc.outcomes(self.panels, reconcile, work=work)
+        if restriction_failed or any(outcome.error is not None for outcome in outcomes):
+            await self.db.set_metadata(
+                f"user_sync_pending:{username}",
+                json.dumps(
+                    {
+                        "pending": [
+                            outcome.panel
+                            for outcome in outcomes
+                            if restriction_failed or outcome.error is not None
+                        ],
+                        "verified": [
+                            outcome.panel
+                            for outcome in outcomes
+                            if not restriction_failed and outcome.error is None
+                        ],
+                    }
+                ),
             )
-            await self._apply(operation, work=work)
+            raise PanelUnavailableError(
+                "Account reconciliation is partial; retry remains pending"
+            ) from None
+        await self.db.delete_metadata(f"user_sync_pending:{username}")
 
     async def list_devices(self, username: str) -> tuple[int, list[DeviceSummary]]:
         # One read transaction keeps the limit and device list in the same snapshot.

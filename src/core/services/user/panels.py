@@ -31,8 +31,7 @@ class UserPanelService(UserIdentityService):
         work: WorkClass = "foreground",
     ) -> None:
         self.require_panels()
-        await self.require_recovered(username)
-        await self.device_svc.reconcile_user(username, work=work)
+        await self.reconcile_user(username, work=work)
         if not _called_internally:
             await self.audit_svc.audit_committed(name="user_refresh", info={"username": username})
 
@@ -103,7 +102,8 @@ class UserPanelService(UserIdentityService):
     ) -> None:
         """Set explicit intent unless this is a quota-derived status change."""
         self.require_panels()
-        await self.require_recovered(username)
+        # Access intent must remain writable while a device operation is stuck.
+        # Forward recovery reads these current reasons before publishing a slot.
         await self.user_svc.user(username)
         pending_sync = await self.db.get_metadata(f"user_sync_pending:{username}") is not None
         fields: UserFields = {}
@@ -124,7 +124,7 @@ class UserPanelService(UserIdentityService):
         if pending_sync:
             # The previous intent may cover other panels or unfinished client
             # creation/attachment. Repair it before clearing the shared marker.
-            await self.reconcile_user(username)
+            await self.reconcile_user(username, work=work)
         else:
             await self._sync_enabled(
                 username,
@@ -147,6 +147,13 @@ class UserPanelService(UserIdentityService):
         work: WorkClass = "foreground",
     ) -> None:
         del main, whitelist
+        if await self.device_svc.intents.operations(username):
+            await self.device_svc.restrict_user(username, work=work)
+            await self.device_svc.recover_user(username)
+        if await self.db.get_user(username) is None:
+            await self.db.delete_metadata(f"user_sync_pending:{username}")
+            return
+        await self.require_recovered(username)
         await self.device_svc.reconcile_user(username, work=work)
         await self.db.delete_metadata(f"user_sync_pending:{username}")
 
@@ -169,9 +176,7 @@ class UserPanelService(UserIdentityService):
         )
 
     @panel_mutation
-    async def reconcile_user(self, username: str) -> None:
+    async def reconcile_user(self, username: str, *, work: WorkClass = "background") -> None:
         self.require_panels()
-        await self.device_svc.recover_user(username)
-        await self.require_recovered(username)
         await self.db.set_metadata(f"user_sync_pending:{username}", "enabled")
-        await self._sync_enabled(username, work="background")
+        await self._sync_enabled(username, work=work)

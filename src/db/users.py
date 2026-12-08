@@ -265,6 +265,26 @@ class UsersMixin(ConnectionMixin):
                         (*updates.values(), username),
                     )
                     if previous is not None:
+                        if updates.keys() & {
+                            "expires_at", "bw_limit_gb", "bw_used", "wl_limit_gb", "wl_used"
+                        }:
+                            # Publish derived state and its retry marker with the
+                            # changed limits/usage. A crash before panel I/O must
+                            # not leave old quota flags as a second authority.
+                            now = int(time.time())
+                            await conn.execute(
+                                "UPDATE users SET "
+                                "enabled_time = (expires_at = 0 OR expires_at >= ?), "
+                                "enabled = (admin_disabled = 0 AND (expires_at = 0 OR expires_at >= ?) "
+                                "AND (bw_limit_gb = 0 OR bw_used < bw_limit_gb * 1000000000)), "
+                                "enabled_wl = (admin_disabled_wl = 0 AND "
+                                "(wl_limit_gb = 0 OR wl_used < wl_limit_gb * 1000000000)) WHERE username = ?",
+                                (now, now, username),
+                            )
+                            await conn.execute(
+                                "INSERT OR REPLACE INTO app_metadata(key, value) VALUES (?, ?)",
+                                (f"user_sync_pending:{username}", "enabled"),
+                            )
                         identity = "uuid" in updates and updates["uuid"] != previous["uuid"]
                         sides = {
                             side

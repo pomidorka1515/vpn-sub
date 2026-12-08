@@ -104,7 +104,9 @@ class UserIdentityService(BusinessUserBase):
         if timee is not None:
             fields["expiry_time"] = timee
         if token is not None:
-            raise ValidationError("Subscription credentials require an explicit device reset") from None
+            raise ValidationError(
+                "Subscription credentials require an explicit device reset"
+            ) from None
         if limit is not None:
             fields["bw_limit"] = limit
         if wl_limit is not None:
@@ -119,6 +121,8 @@ class UserIdentityService(BusinessUserBase):
             await self.db.update_user(username, **fields)
         except DuplicateError as exc:
             raise ConflictError("Ext username exists") from exc
+        if fields.keys() & {"expiry_time", "bw_limit", "bw_used", "wl_bw_limit", "wl_bw_used"}:
+            await self.device_svc.reconcile_user(username)
         await self._drop_cache()
 
     async def edit_user(self, username: str, **changes: Unpack[UserUpdateFields]) -> list[str]:
