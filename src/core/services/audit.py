@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from config import JsonDict, JsonValue
     from config.store import AsyncLinesConfig
 
+__all__: list[str] = ["AUDIT_VALUES", "AuditService"]
+
 
 class AuditService:
     """Durable mutation auditing."""
@@ -58,6 +60,9 @@ class AuditService:
 
 
 type AUDIT_VALUES = Literal[
+    "device_mutation",
+    "device_rename",
+    "device_limit_update",
     "user_refresh",
     "user_delete",
     "user_reset",

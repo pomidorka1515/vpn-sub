@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import sqlite3
 import time
+import uuid as uuidlib
 from typing import TYPE_CHECKING, cast
 
 from custom_types import CodeRecord
 from errors import CodeError, DatabaseError, DuplicateError, ValidationError
 
 from .common import ConnectionMixin
+from .device_intents import insert_first_device
 from .notification_episodes import clear_notification_episodes
 from .users import check_uuid_available
 
 if TYPE_CHECKING:
     from custom_types import BonusResult, RegisterCodeResult
+
+__all__: list[str] = ["CodesMixin", "RegistrationIdentity"]
 
 
 type RegistrationIdentity = tuple[str, str, bool]  # UUID, code, permanent
@@ -22,8 +26,9 @@ class CodesMixin(ConnectionMixin):
     async def registration_identities(self) -> dict[str, RegistrationIdentity]:
         async with self.connection() as conn:
             rows = await conn.rows(
-                """SELECT p.username, u.uuid, p.code, p.permanent
-                FROM pending_registration_sync AS p JOIN users AS u ON u.username = p.username""",
+                """SELECT p.username, d.uuid, p.code, p.permanent
+                FROM pending_registration_sync AS p JOIN users AS u ON u.username = p.username
+                JOIN devices d ON d.account_id = u.account_id""",
             )
             return {
                 str(row["username"]): (str(row["uuid"]), str(row["code"]), bool(row["permanent"]))
@@ -33,8 +38,8 @@ class CodesMixin(ConnectionMixin):
     async def registration_identity(self, username: str) -> RegistrationIdentity | None:
         async with self.connection() as conn:
             row = await conn.row(
-                """SELECT u.uuid, p.code, p.permanent FROM pending_registration_sync AS p
-                JOIN users AS u ON u.username = p.username WHERE p.username = ?""",
+                """SELECT d.uuid, p.code, p.permanent FROM pending_registration_sync AS p
+                JOIN users AS u ON u.username = p.username JOIN devices d ON d.account_id = u.account_id WHERE p.username = ?""",
                 (username,),
             )
             return (str(row[0]), str(row[1]), bool(row[2])) if row is not None else None
@@ -151,6 +156,7 @@ class CodesMixin(ConnectionMixin):
         displayname: str,
         ext_username: str,
         ext_password_hash: str,
+        device_targets: tuple[str, ...] = (),
     ) -> RegisterCodeResult:
         try:
             async with self.transaction(immediate=True) as conn:
@@ -161,6 +167,7 @@ class CodesMixin(ConnectionMixin):
                 if row is None or (not row["permanent"] and int(row["uses"]) < 1):
                     raise CodeError("invalid code") from None
                 await check_uuid_available(conn, uuid)
+                account_id = uuidlib.uuid4().hex
                 remaining = -1 if row["permanent"] else int(row["uses"]) - 1
                 await conn.execute("UPDATE codes SET uses = ? WHERE code = ?", (remaining, code))
                 expires_at = int(time.time()) + int(row["days"]) * 86400 if int(row["days"]) else 0
@@ -168,13 +175,12 @@ class CodesMixin(ConnectionMixin):
                     raise ValidationError("Invalid timestamp") from None
                 await conn.execute(
                     """INSERT INTO users
-                    (username, uuid, token, fingerprint, displayname, expires_at,
+                    (username, account_id, fingerprint, displayname, expires_at,
                      bw_limit_gb, wl_limit_gb, ext_username, ext_password_hash, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         username,
-                        uuid,
-                        token,
+                        account_id,
                         fingerprint,
                         displayname,
                         expires_at,
@@ -185,6 +191,7 @@ class CodesMixin(ConnectionMixin):
                         int(time.time()),
                     ),
                 )
+                await insert_first_device(conn, account_id=account_id, username=username, token=token, uid=uuid, targets=device_targets)
                 await clear_notification_episodes(conn, username, sides=set(), identity=True)
                 await conn.execute(
                     "INSERT INTO pending_registration_sync(username, code, permanent) VALUES (?, ?, ?)",

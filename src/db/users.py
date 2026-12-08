@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid as uuidlib
 from typing import TYPE_CHECKING, Unpack, cast
 
 from constants import SESSION_MAX_AGE
 from custom_types import SweepUser, UpdateUser, UserRecord
-from errors import DatabaseError, DuplicateError
+from errors import ConflictError, DatabaseError, DuplicateError
 
 from .common import ConnectionMixin
+from .device_intents import insert_first_device
 from .notification_episodes import clear_notification_episodes
 from .telegram import set_telegram_mapping
 
@@ -42,13 +44,17 @@ if TYPE_CHECKING:
 
     from .common import Connection
 
+__all__: list[str] = ["UsersMixin", "check_uuid_available"]
+
 
 async def check_uuid_available(conn: Connection, uuid: str, owner: str | None = None) -> None:
-    row = await conn.row("SELECT username FROM users WHERE uuid = ?", (uuid,))
+    row = await conn.row("SELECT u.username FROM devices d JOIN users u ON u.account_id = d.account_id WHERE d.uuid = ?", (uuid,))
     claim = await conn.row(
         "SELECT value FROM app_metadata WHERE key = ?", (f"uuid_reservation:{uuid}",)
     )
     if (row is not None and row[0] != owner) or (claim is not None and claim[0] != owner):
+        raise DuplicateError("UUID already exists or is reserved") from None
+    if await conn.row("SELECT 1 FROM device_identity_claims WHERE kind = 'uuid' AND value = ?", (uuid,)) is not None:
         raise DuplicateError("UUID already exists or is reserved") from None
 
 
@@ -173,20 +179,21 @@ class UsersMixin(ConnectionMixin):
         enabled_time: bool = True,
         enabled_wl: bool = True,
         pending_sync: bool = False,
+        device_targets: tuple[str, ...] = (),
     ) -> None:
         try:
             async with self.transaction(immediate=True) as conn:
                 await check_uuid_available(conn, uuid)
+                account_id = uuidlib.uuid4().hex
                 await conn.execute(
                     """INSERT INTO users
-                    (username, uuid, token, fingerprint, displayname, enabled,
+                    (username, account_id, fingerprint, displayname, enabled,
                      enabled_time, enabled_wl, expires_at, bw_limit_gb, wl_limit_gb,
                      ext_username, ext_password_hash, created_at, admin_disabled, admin_disabled_wl)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         username,
-                        uuid,
-                        token,
+                        account_id,
                         fingerprint,
                         displayname,
                         int(enabled),
@@ -202,8 +209,9 @@ class UsersMixin(ConnectionMixin):
                         int(not enabled_wl),
                     ),
                 )
+                await insert_first_device(conn, account_id=account_id, username=username, token=token, uid=uuid, targets=device_targets)
                 await clear_notification_episodes(conn, username, sides=set(), identity=True)
-                if pending_sync:
+                if pending_sync and not device_targets:
                     await conn.execute(
                         "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
                         (f"user_create_pending:{username}", uuid),
@@ -220,6 +228,8 @@ class UsersMixin(ConnectionMixin):
             raise
 
     async def set_user(self, username: str, **fields: Unpack[UserFields]) -> None:
+        if {"uuid", "userid", "token"} & fields.keys():
+            raise ConflictError("Subscription credentials require an explicit device reset") from None
         mapping = {
             "userid": "uuid",
             "uuid": "uuid",
@@ -444,12 +454,12 @@ class UsersMixin(ConnectionMixin):
 
     async def token_to_user(self, token: str) -> str | None:
         async with self.connection() as conn:
-            row = await conn.row("SELECT username FROM users WHERE token = ?", (token,))
+            row = await conn.row("SELECT u.username FROM devices d JOIN users u ON u.account_id = d.account_id WHERE d.token = ? AND d.state = 'active'", (token,))
             return str(row[0]) if row else None
 
     async def user_by_token(self, token: str) -> UserRecord | None:
         async with self.connection() as conn:
-            row = await conn.row("SELECT * FROM users WHERE token = ?", (token,))
+            row = await conn.row("SELECT u.*, d.token, d.uuid, d.panel_email FROM devices d JOIN users u ON u.account_id = d.account_id JOIN account_security s ON s.account_id = u.account_id WHERE d.token = ? AND d.state = 'active' AND s.active_ban_id IS NULL", (token,))
             return cast(UserRecord, dict(row)) if row is not None else None
 
     async def auth_token_to_user(self, auth_token: str) -> str | None:

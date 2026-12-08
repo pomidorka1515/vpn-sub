@@ -1,0 +1,613 @@
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import asdict
+from typing import TYPE_CHECKING, Literal, TypedDict
+from urllib.parse import quote, urlencode
+
+from dacite import from_dict
+
+from custom_types import ClientPayload
+from db.device_intents import DeviceIntentStore
+from errors import (
+    ConflictError,
+    NotFoundError,
+    PanelRejectedError,
+    PanelUnavailableError,
+    ValidationError,
+)
+
+from ..common import BaseService
+from ..coordination import panel_mutation, user_mutation
+from .client_payload import client_payload_from
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+    from config import JsonValue
+    from db.device_intents import DeviceOperation
+    from session.client import XUiSession
+
+    from ..common import SharedCoreResources
+    from .audit import AuditService
+    from .panel import PanelService, WorkClass
+
+__all__: list[str] = ["DeviceService", "DeviceSummary"]
+
+
+class DeviceSummary(TypedDict):
+    id: str
+    label: str
+    state: Literal["provisioning", "active", "resetting", "revoking"]
+    created_at: int
+    updated_at: int
+    client: str | None
+    platform: str | None
+    last_fetch_at: int | None
+
+
+class DeviceService(BaseService):
+    """Account-owned slots and durable, forward-only panel mutations."""
+
+    def __init__(
+        self, res: SharedCoreResources, *, audit_svc: AuditService, panel_svc: PanelService
+    ) -> None:
+        super().__init__(res)
+        self.audit_svc: AuditService = audit_svc
+        self.panel_svc: PanelService = panel_svc
+        self.intents: DeviceIntentStore = DeviceIntentStore(self.db)
+        self.invalidate_tokens: Callable[[set[str]], None] = lambda _tokens: None
+
+    @staticmethod
+    def validate_label(label: str) -> None:
+        if type(label) is not str or not label.strip() or len(label) > 128:
+            raise ValidationError("Device name must be between 1 and 128 characters") from None
+        if any(ord(char) < 32 or ord(char) == 127 for char in label):
+            raise ValidationError("Device name contains control characters") from None
+
+    async def targets(self, *, work: WorkClass = "foreground") -> tuple[str, ...]:
+        self.require_panels()
+        if len({panel.name for panel in self.panels}) != len(self.panels):
+            raise ConflictError("Panel identities are ambiguous") from None
+
+        async def target(panel: XUiSession) -> str:
+            ids = sorted(
+                row.id for row in await self.panel_svc.getinbounds(panel) if row.protocol == "vless"
+            )
+            return json.dumps(
+                {
+                    "name": panel.name,
+                    "url": panel.base_url,
+                    "inbounds": ids,
+                    "whitelist": panel == self.whitelist_panel,
+                },
+                sort_keys=True,
+            )
+
+        return tuple(await self.panel_svc.map_panels(self.panels, target, work=work))
+
+    def _panels(self, operation: DeviceOperation) -> list[tuple[XUiSession, list[int]]]:
+        result: list[tuple[XUiSession, list[int]]] = []
+        for value in operation.targets:
+            target = json.loads(value)
+            matches = [
+                panel
+                for panel in self.panels
+                if panel.name == target["name"] and panel.base_url == target["url"]
+            ]
+            if len(matches) != 1 or (matches[0] == self.whitelist_panel) != target["whitelist"]:
+                raise ConflictError(
+                    "Pending device operation requires its original panel configuration"
+                ) from None
+            result.append((matches[0], target["inbounds"]))
+        if not result:
+            raise ConflictError("Pending device operation has no panel targets") from None
+        if {panel.name for panel, _ in result} != {panel.name for panel in self.panels}:
+            raise ConflictError(
+                "Pending device operation requires its original panel configuration"
+            ) from None
+        return result
+
+    async def require_recovered(self, username: str) -> None:
+        if await self.intents.operations(username):
+            raise ConflictError("Account requires device operation recovery") from None
+
+    async def _post(self, panel: XUiSession, route: str, body: Mapping[str, JsonValue]) -> None:
+        # Never pass panel messages through: they can echo credentials or emails.
+        try:
+            data = self.panel_svc.response_data(
+                panel, await panel.post(route, json=body), "device write"
+            )
+            if not data.get("success"):
+                raise PanelRejectedError(
+                    "Device panel write rejected; recovery remains pending"
+                ) from None
+        finally:
+            await self.panel_svc.invalidate_clients(panel)
+            await self.panel_svc.invalidate_inbounds(panel)
+
+    async def _enabled(self, account_id: str, panel: XUiSession) -> bool:
+        async with self.db.connection() as conn:
+            user = await conn.row(
+                "SELECT u.*, s.active_ban_id FROM users u JOIN account_security s USING(account_id) WHERE u.account_id = ?",
+                (account_id,),
+            )
+        if user is None:
+            raise ConflictError("Device operation owner changed") from None
+        if user["active_ban_id"] is not None:
+            return False
+        if panel == self.whitelist_panel:
+            return bool(
+                user["enabled_wl"]
+                and not user["admin_disabled_wl"]
+                and (not user["wl_limit_gb"] or user["wl_used"] < user["wl_limit_gb"] * 10**9)
+            )
+        return bool(
+            user["enabled"]
+            and user["enabled_time"]
+            and not user["admin_disabled"]
+            and (not user["expires_at"] or user["expires_at"] >= int(time.time()))
+            and (not user["bw_limit_gb"] or user["bw_used"] < user["bw_limit_gb"] * 10**9)
+        )
+
+    async def _sample_retiring(self, operation: DeviceOperation, panel: XUiSession) -> None:
+        """Settle positive deltas before an old counter can disappear.
+
+        Two fresh low readings confirm a reset. Missing or foreign traffic is
+        unknown, not zero. Each commit is idempotent through its generation key.
+        """
+        if operation.old is None:
+            return
+        old = operation.old
+        kind = "whitelist" if panel == self.whitelist_panel else "main"
+        key = (panel.name, operation.account_id, operation.device_id, operation.generation)
+        pending = False
+        for _ in range(2):
+            sample = await self.panel_svc.client_traffic(panel, old["panel_email"])
+            if (
+                sample is None
+                or sample.email not in {"", old["panel_email"]}
+                or sample.uuid not in {"", old["uuid"]}
+            ):
+                raise PanelUnavailableError(
+                    "Retiring device traffic is unknown; recovery remains pending"
+                ) from None
+            if (
+                type(sample.up) is not int
+                or type(sample.down) is not int
+                or min(sample.up, sample.down) < 0
+                or sample.up + sample.down > 2**63 - 1
+            ):
+                raise PanelUnavailableError(
+                    "Retiring device traffic is invalid; recovery remains pending"
+                ) from None
+            async with self.db.transaction(immediate=True) as conn:
+                baseline = await conn.row(
+                    "SELECT total FROM usage_baselines WHERE kind = ? AND panel = ? AND account_id = ? AND device_id = ? AND generation = ?",
+                    (kind, *key),
+                )
+                candidate = await conn.row(
+                    "SELECT total FROM usage_baselines WHERE kind = ? AND panel = ? AND account_id = ? AND device_id = ? AND generation = ?",
+                    (kind + "_reset", *key),
+                )
+                total = sample.up + sample.down
+                previous = int(baseline[0]) if baseline is not None else 0
+                pending = total < previous and (candidate is None or total < candidate[0])
+                delta = 0 if pending else total - previous if total >= previous else total
+                column = "wl_used" if kind == "whitelist" else "bw_used"
+                await conn.execute(
+                    f"UPDATE users SET {column} = min(9223372036854775807 - ?, {column}) + ? WHERE account_id = ?",
+                    (delta, delta, operation.account_id),
+                )
+                await conn.execute(
+                    "INSERT INTO usage_baselines(kind, panel, account_id, device_id, generation, uuid, up, down, total) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(kind, panel, account_id, device_id, generation) "
+                    "DO UPDATE SET up = excluded.up, down = excluded.down, total = excluded.total",
+                    (
+                        kind + "_reset" if pending else kind,
+                        *key,
+                        old["uuid"],
+                        sample.up,
+                        sample.down,
+                        total,
+                    ),
+                )
+                if not pending:
+                    await conn.execute(
+                        "DELETE FROM usage_baselines WHERE kind = ? AND panel = ? AND account_id = ? AND device_id = ? AND generation = ?",
+                        (kind + "_reset", *key),
+                    )
+        if pending:
+            raise PanelUnavailableError(
+                "Retiring counter reset is not confirmed; recovery remains pending"
+            ) from None
+
+    async def _apply_panel(
+        self,
+        operation: DeviceOperation,
+        panel: XUiSession,
+        inbound_ids: list[int],
+        *,
+        retire_only: bool = False,
+    ) -> None:
+        credentials = operation.new or operation.old
+        if credentials is None:
+            raise ConflictError("Pending device identity is invalid") from None
+        email = credentials["panel_email"]
+        path = quote(email, safe="")
+        expected = {value["uuid"] for value in (operation.old, operation.new) if value is not None}
+        client = await self.panel_svc.get_client(panel, email)
+        if client is not None and client.uuid not in expected:
+            raise ConflictError("Device panel identity belongs to another client") from None
+        deleting = operation.kind in {"delete", "account_delete"} or operation.phase == "rollback"
+        checkpoint = f"device_retired:{operation.id}:{panel.name}"
+        if (
+            operation.old is not None
+            and client is None
+            and inbound_ids
+            and await self.db.get_metadata(checkpoint) is None
+        ):
+            raise PanelUnavailableError(
+                "Old device counters are unavailable; accounting recovery is required"
+            ) from None
+        if (
+            client is not None
+            and operation.old is not None
+            and client.uuid == operation.old["uuid"]
+        ):
+            await self._post(panel, "panel/api/clients/bulkDisable", {"emails": [email]})
+            await self._sample_retiring(operation, panel)
+            # Missing on retry is an acknowledged retirement only after the
+            # final obtainable samples committed before the destructive call.
+            await self.db.set_metadata(checkpoint, json.dumps(asdict(client_payload_from(client))))
+            if operation.kind == "reset":
+                # Retire the counter with the credential: UUID-only updates can
+                # leave counters attributed to the old identity upstream.
+                await self._post(panel, f"panel/api/clients/del/{path}", {})
+                if await self.panel_svc.get_client(panel, email) is not None:
+                    raise PanelUnavailableError("Old device removal is not verified") from None
+                client = None
+        if retire_only:
+            return
+        if deleting:
+            if client is not None:
+                await self._post(panel, f"panel/api/clients/del/{path}", {})
+            if await self.panel_svc.get_client(panel, email) is not None:
+                raise PanelUnavailableError(
+                    "Device removal is not verified; recovery remains pending"
+                ) from None
+            return
+        if operation.new is None:
+            raise ConflictError("Pending device identity is invalid") from None
+        enabled = await self._enabled(operation.account_id, panel)
+        payload = ClientPayload(
+            email=email,
+            id=operation.new["uuid"],
+            flow="xtls-rprx-vision",
+            limitIp=0,
+            totalGB=0,
+            expiryTime=0,
+            enable=enabled,
+            tgId=0,
+            subId="",
+            comment="",
+            reset=0,
+        )
+        if client is not None:
+            payload = client_payload_from(client)
+        elif operation.kind == "reset":
+            saved = await self.db.get_metadata(checkpoint)
+            if saved is not None:
+                payload = from_dict(ClientPayload, json.loads(saved))
+        payload.id = operation.new["uuid"]
+        payload.enable = enabled
+        if client is None:
+            if not inbound_ids:
+                return
+            await self._post(
+                panel,
+                "panel/api/clients/add",
+                {"client": asdict(payload), "inboundIds": list(inbound_ids)},
+            )
+        else:
+            await self._post(panel, f"panel/api/clients/update/{path}", asdict(payload))
+            missing = [value for value in inbound_ids if value not in client.inboundIds]
+            if missing:
+                await self._post(panel, f"panel/api/clients/{path}/attach", {"inboundIds": missing})
+        current = await self.panel_svc.get_client(panel, email)
+        if (
+            current is None
+            or current.uuid != operation.new["uuid"]
+            or current.enable != enabled
+            or not set(inbound_ids) <= set(current.inboundIds)
+        ):
+            raise PanelUnavailableError(
+                "Device provisioning is not verified; recovery remains pending"
+            ) from None
+
+    async def _apply(self, operation: DeviceOperation, *, work: WorkClass = "foreground") -> None:
+        try:
+            await self._apply_targets(operation, work=work)
+        except ConflictError:
+            raise
+        except Exception:
+            raise PanelUnavailableError("Device operation is pending recovery") from None
+
+    async def _apply_targets(
+        self, operation: DeviceOperation, *, work: WorkClass = "foreground"
+    ) -> None:
+        panels = self._panels(operation)
+        if operation.phase == "reserved" and operation.kind in {"create", "account_create"}:
+            # The durable preflight phase prevents a collision on a later panel
+            # from following writes on an earlier one. Retries after writes are
+            # distinguished from a first claim by the committed applying phase.
+            async def check(panel: XUiSession) -> None:
+                if operation.new is None:
+                    raise ConflictError("Pending device identity is invalid") from None
+                if await self.panel_svc.get_client(panel, operation.new["panel_email"]) is not None:
+                    raise ConflictError("Device panel identity is already in use") from None
+                if any(
+                    client.uuid == operation.new["uuid"]
+                    for client in await self.panel_svc.list_clients(panel)
+                ):
+                    raise ConflictError("Device panel identity is already in use") from None
+
+            await self.panel_svc.map_panels([panel for panel, _ in panels], check, work=work)
+            await self.intents.phase(operation, "applying")
+        ids = {panel.name: values for panel, values in panels}
+        if operation.kind == "reset":
+            # Settle every old panel counter before enabling the new generation
+            # anywhere; another panel's final delta may exhaust the account.
+            await self.panel_svc.map_panels(
+                [panel for panel, _ in panels],
+                lambda panel: self._apply_panel(
+                    operation, panel, ids[panel.name], retire_only=True
+                ),
+                work=work,
+            )
+        await self.panel_svc.map_panels(
+            [panel for panel, _ in panels],
+            lambda panel: self._apply_panel(operation, panel, ids[panel.name]),
+            work=work,
+        )
+
+    @panel_mutation
+    async def create_device(self, username: str, label: str) -> str:
+        self.validate_label(label)
+        operation_id, device_id = await self.intents.reserve_create(
+            username, label, await self.targets()
+        )
+        operation = next(
+            item for item in await self.intents.operations(username) if item.id == operation_id
+        )
+        await self._complete(username, operation)
+        return device_id
+
+    async def _complete(
+        self, username: str, operation: DeviceOperation, *, work: WorkClass = "foreground"
+    ) -> None:
+        try:
+            await self._apply(operation, work=work)
+        except ConflictError:
+            raise
+        except Exception:
+            raise PanelUnavailableError("Device operation is pending recovery") from None
+        await self.intents.finish(operation)
+        await self.audit_svc.audit_committed(
+            name="device_mutation",
+            info={"username": username, "device_id": operation.device_id, "kind": operation.kind},
+            result={"device_id": operation.device_id},
+        )
+
+    @panel_mutation
+    async def reset_device(self, username: str, device_id: str) -> None:
+        operation_id = await self.intents.reserve_retirement(
+            username, device_id, "reset", await self.targets()
+        )
+        operation = next(
+            item for item in await self.intents.operations(username) if item.id == operation_id
+        )
+        if operation.old is not None:
+            self.invalidate_tokens({operation.old["token"]})
+        await self._complete(username, operation)
+
+    @panel_mutation
+    async def delete_device(self, username: str, device_id: str) -> None:
+        operation_id = await self.intents.reserve_retirement(
+            username, device_id, "delete", await self.targets()
+        )
+        operation = next(
+            item for item in await self.intents.operations(username) if item.id == operation_id
+        )
+        if operation.old is not None:
+            self.invalidate_tokens({operation.old["token"]})
+        await self._complete(username, operation)
+
+    @user_mutation
+    async def get_link(self, username: str, device_id: str) -> str:
+        async with self.db.connection() as conn:
+            device = await conn.row(
+                "SELECT token, state FROM devices WHERE id = ? AND account_id = (SELECT account_id FROM users WHERE username = ?)",
+                (device_id, username),
+            )
+        if device is None:
+            raise NotFoundError("Device not found") from None
+        if device["state"] != "active":
+            raise ConflictError("Device is pending recovery") from None
+        conf = self.cfg.view()
+        return f"{conf['domain'].rstrip('/')}/{conf['uri'].strip('/')}?{urlencode({'token': device['token']})}"
+
+    @panel_mutation
+    async def provision_account(self, username: str) -> None:
+        operations = await self.intents.operations(username)
+        if len(operations) != 1 or operations[0].kind != "account_create":
+            raise ConflictError("Account has no first-device provisioning intent") from None
+        operation = operations[0]
+        try:
+            await self._apply(operation)
+        except Exception:
+            await self._rollback_account(username)
+            raise PanelUnavailableError("Account provisioning failed and was rolled back") from None
+        # Publication and code consumption commit together; audit is the caller's.
+        await self.intents.finish(operation)
+
+    async def _rollback_account(self, username: str) -> None:
+        operations = await self.intents.operations(username)
+        if not operations:
+            return
+        operation = operations[0]
+        if operation.phase in {"reserved", "rollback_unwritten"}:
+            # All-panel collision preflight precedes the applying phase, so no
+            # external write is possible yet. Do not touch foreign clients.
+            await self.intents.phase(operation, "rollback_unwritten")
+        else:
+            await self.intents.phase(operation, "rollback")
+            operation = (await self.intents.operations(username))[0]
+            try:
+                await self._apply(operation, work="background")
+            except Exception:
+                raise PanelUnavailableError(
+                    "Account provisioning rollback is pending recovery"
+                ) from None
+        await self.intents.finish(operation)
+
+    @panel_mutation
+    async def delete_account(self, username: str) -> None:
+        operations = await self.intents.operations(username)
+        if not operations:
+            await self.intents.reserve_account_delete(username, await self.targets())
+            operations = await self.intents.operations(username)
+        if not operations or any(item.kind != "account_delete" for item in operations):
+            raise ConflictError("Account requires device operation recovery") from None
+        self.invalidate_tokens({item.old["token"] for item in operations if item.old is not None})
+        try:
+            for operation in operations:
+                await self._apply(operation)
+        except ConflictError:
+            raise
+        except Exception:
+            raise PanelUnavailableError("Account deletion is pending device recovery") from None
+        await self.intents.finish(operations[0])
+        await self.audit_svc.audit_committed(name="user_delete", info={"username": username})
+
+    @panel_mutation
+    async def recover_user(self, username: str) -> None:
+        operations = await self.intents.operations(username)
+        if not operations:
+            return
+        if operations[0].kind == "account_create":
+            await self._rollback_account(username)
+        elif operations[0].kind == "account_delete":
+            await self.delete_account(username)
+        else:
+            for operation in operations:
+                await self._complete(username, operation, work="background")
+
+    async def recover_pending(self) -> None:
+        if not self.panels:
+            return
+        async with self.db.connection() as conn:
+            names = [
+                str(row[0])
+                for row in await conn.rows(
+                    "SELECT DISTINCT u.username FROM users u JOIN device_operations o USING(account_id) ORDER BY u.username"
+                )
+            ]
+        for username in names:
+            try:
+                await self.recover_user(username)
+            except Exception:
+                # Do not log exceptions or durable payloads: upstream failures
+                # may echo a credential. The intent remains operator-visible.
+                self.log.error("device recovery remains pending for account %s", username)  # ruff: ignore[error-instead-of-exception] - upstream errors can contain credentials
+
+    @panel_mutation
+    async def reconcile_user(self, username: str, *, work: WorkClass = "background") -> None:
+        # Reconciliation never manufactures an active generation from a pending
+        # slot. Recovery has its own durable target/identity checks.
+        await self.require_recovered(username)
+        async with self.db.connection() as conn:
+            account = await conn.row("SELECT account_id FROM users WHERE username = ?", (username,))
+            if account is None:
+                raise NotFoundError("User not found") from None
+            devices = await conn.rows(
+                "SELECT * FROM devices WHERE account_id = ? AND state = 'active'", (account[0],)
+            )
+        from db.device_intents import DeviceOperation
+
+        targets = await self.targets(work=work)
+        for device in devices:
+            credentials = {key: str(device[key]) for key in ("panel_email", "token", "uuid")}
+            operation = DeviceOperation(
+                id="",
+                account_id=str(account[0]),
+                device_id=str(device["id"]),
+                kind="reconcile",
+                generation=int(device["generation"]),
+                phase="applying",
+                targets=targets,
+                old=None,
+                new=credentials,
+            )
+            await self._apply(operation, work=work)
+
+    async def list_devices(self, username: str) -> tuple[int, list[DeviceSummary]]:
+        # One read transaction keeps the limit and device list in the same snapshot.
+        async with self.db.connection() as conn:
+            await conn.execute("BEGIN")
+            account = await conn.row(
+                "SELECT account_id, device_limit FROM users WHERE username = ?", (username,)
+            )
+            if account is None:
+                raise NotFoundError("User not found") from None
+            rows = await conn.rows(
+                "SELECT id, label, state, created_at, updated_at, client, platform, last_fetch_at "
+                "FROM devices WHERE account_id = ? ORDER BY created_at, id",
+                (account[0],),
+            )
+        devices: list[DeviceSummary] = [
+            DeviceSummary(
+                id=row["id"],
+                label=row["label"],
+                state=row["state"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                client=row["client"],
+                platform=row["platform"],
+                last_fetch_at=row["last_fetch_at"],
+            )
+            for row in rows
+        ]
+        return int(account[1]), devices
+
+    @user_mutation
+    async def rename_device(self, username: str, device_id: str, label: str) -> None:
+        self.validate_label(label)
+        async with self.db.transaction(immediate=True) as conn:
+            count = await conn.execute(
+                "UPDATE devices SET label = ?, updated_at = ? WHERE id = ? AND account_id = "
+                "(SELECT account_id FROM users WHERE username = ?)",
+                (label, int(time.time()), device_id, username),
+            )
+            if count != 1:
+                raise NotFoundError("Device not found") from None
+        await self.audit_svc.audit_committed(
+            name="device_rename", info={"username": username, "device_id": device_id}
+        )
+
+    @user_mutation
+    async def set_device_limit(self, username: str, limit: int) -> None:
+        if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
+            raise ValidationError(
+                "Device limit must be an integer from 0 to 9223372036854775807"
+            ) from None
+        async with self.db.transaction(immediate=True) as conn:
+            count = await conn.execute(
+                "UPDATE users SET device_limit = ? WHERE username = ?", (limit, username)
+            )
+            if count != 1:
+                raise NotFoundError("User not found") from None
+        await self.audit_svc.audit_committed(
+            name="device_limit_update", info={"username": username, "limit": limit}
+        )

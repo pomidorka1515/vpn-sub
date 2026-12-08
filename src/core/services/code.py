@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import random
-import time
 import uuid
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Literal
@@ -22,6 +21,8 @@ if TYPE_CHECKING:
     from .audit import AuditService
     from .password import PasswordService
     from .user import BusinessUserService
+
+__all__: list[str] = ["BusinessCodeService", "CodeService"]
 
 
 class CodeService(BaseService):
@@ -152,11 +153,11 @@ class BusinessCodeService(BaseService):
         self.require_panels()
         if await self.db.registration_identity(username) != expected:
             return
-        key = f"registration_rollback_failed:{username}"
-        await self.db.set_metadata(key, str(int(time.time())))
-        await self.user_svc.rollback_panel_clients(username, expected_uuid=expected[0])
-        # Never refund or erase pending identity until every panel is clean.
-        await self.db.rollback_registration_sync(username, expected)
+        operations = await self.user_svc.device_svc.intents.operations(username)
+        if operations:
+            await self.user_svc.device_svc.recover_user(username)
+        else:
+            await self.user_svc.device_svc.delete_account(username)
 
     @panel_mutation
     async def register_with_code(
@@ -203,26 +204,13 @@ class BusinessCodeService(BaseService):
                 displayname=displayname,
                 ext_username=external,
                 ext_password_hash=hashed,
+                device_targets=await self.user_svc.device_svc.targets(),
             )
         except CodeError as exc:
             raise NotFoundError("Invalid code") from exc
         except DuplicateError as exc:
             raise ConflictError("Username exists") from exc
-        try:
-            await self.user_svc.add_users(username, _called_internally=True)
-            await self.db.confirm_registration_sync(username)
-        except Exception as exc:
-            try:
-                await self._rollback_registered_user(
-                    username=username, expected=(uid, code, data["perma"])
-                )
-            except Exception:
-                self.log.critical(
-                    "registration panel rollback failed for %s; pending identity retained",
-                    username,
-                    exc_info=True,
-                )
-            raise exc from None
+        await self.user_svc.device_svc.provision_account(username)
         result = RegisterWithCodeInfo(
             username=username,
             token=token,
@@ -238,7 +226,6 @@ class BusinessCodeService(BaseService):
             info={
                 "username": username,
                 "ext_username": external,
-                "uuid": uid,
                 "fingerprint": fingerprint,
                 "limit": result.limit,
                 "wl_limit": result.wl_limit,
@@ -275,6 +262,10 @@ class BusinessCodeService(BaseService):
         # Report identities only: reset intents contain credentials, and other
         # intent values are recovery inputs rather than timestamps or reasons.
         result = {"registration": await self.db.pending_registrations()}
+        async with self.db.connection() as conn:
+            result["devices"] = [str(row[0]) for row in await conn.rows(
+                "SELECT DISTINCT u.username FROM users u JOIN device_operations o USING(account_id) ORDER BY u.username"
+            )]
         for kind in ("create", "delete", "reset", "sync"):
             prefix = f"user_{kind}_pending:"
             result[kind] = sorted(

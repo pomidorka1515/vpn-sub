@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from config import JsonValue
-from custom_types import ClientPayload
 from errors import PanelRejectedError
 
 from ...coordination import panel_mutation
-from ..client_payload import already_exists
 from .identity import UserIdentityService
 
 if TYPE_CHECKING:
@@ -20,6 +17,8 @@ if TYPE_CHECKING:
     from session.client import XUiSession
 
     from ..panel import WorkClass
+
+__all__: list[str] = ["UserPanelService"]
 
 
 class UserPanelService(UserIdentityService):
@@ -32,70 +31,8 @@ class UserPanelService(UserIdentityService):
         work: WorkClass = "foreground",
     ) -> None:
         self.require_panels()
-        await self.user_svc.require_uuid_recovered(username)
-        if not _called_internally:
-            await self.require_recovered(username)
-        user = await self.user_svc.user(username)
-        # Re-read under ownership rather than trusting a bulk snapshot captured
-        # before another mutation acquired this user's lock.
-        known = await self.panel_svc.client_maps(self.panels, work=work)
-        if await self.db.get_metadata(f"user_sync_pending:{username}") is None:
-            await self.db.set_metadata(f"user_sync_pending:{username}", "reconcile")
-
-        async def sync(panel: XUiSession) -> None:
-            inbound_ids = [
-                row.id for row in await self.panel_svc.getinbounds(panel) if row.protocol == "vless"
-            ]
-            if not inbound_ids:
-                return
-            existing = known[panel.name].get(username)
-            if existing is None:
-                payload = ClientPayload(
-                    email=username,
-                    id=user["uuid"],
-                    flow="xtls-rprx-vision",
-                    limitIp=0,
-                    totalGB=0,
-                    expiryTime=0,
-                    enable=bool(
-                        user["enabled_wl"] if panel == self.whitelist_panel else user["enabled"],
-                    ),
-                    tgId=0,
-                    subId="",
-                    comment="",
-                    reset=0,
-                )
-                try:
-                    await self._post(
-                        panel,
-                        "panel/api/clients/add",
-                        {"client": asdict(payload), "inboundIds": inbound_ids},
-                        "user add",
-                    )
-                    return
-                except PanelRejectedError as exc:
-                    if not already_exists(exc):
-                        raise exc from None
-                    existing = await self.panel_svc.get_client(panel, username)
-                    if existing is None or existing.uuid != user["uuid"]:
-                        raise exc from None
-            if existing.uuid != user["uuid"]:
-                raise PanelRejectedError(
-                    f"Panel {panel.name} email {username!r} is owned by a different UUID",
-                ) from None
-            missing = [value for value in inbound_ids if value not in existing.inboundIds]
-            if missing:
-                await self._post(
-                    panel,
-                    f"panel/api/clients/{quote(username, safe='')}/attach",
-                    {"inboundIds": missing},
-                    "user attach",
-                )
-
-        await self.panel_svc.map_panels(self.panels, sync, work=work)
-        if await self.db.get_metadata(f"user_sync_pending:{username}") == "reconcile":
-            await self.db.delete_metadata(f"user_sync_pending:{username}")
-        await self._drop_cache()
+        await self.require_recovered(username)
+        await self.device_svc.reconcile_user(username, work=work)
         if not _called_internally:
             await self.audit_svc.audit_committed(name="user_refresh", info={"username": username})
 
@@ -209,18 +146,8 @@ class UserPanelService(UserIdentityService):
         whitelist: bool = True,
         work: WorkClass = "foreground",
     ) -> None:
-        self.require_panels()
-        user = await self.user_svc.user(username)
-        panels = [
-            panel for panel in self.panels if (whitelist if panel == self.whitelist_panel else main)
-        ]
-        known = await self.panel_svc.client_maps(panels, work=work)
-
-        async def write(panel: XUiSession) -> None:
-            enabled = bool(user["enabled_wl"] if panel == self.whitelist_panel else user["enabled"])
-            await self._set_enabled(panel, username, enabled, known[panel.name], user["uuid"])
-
-        await self.panel_svc.map_panels(panels, write, work=work)
+        del main, whitelist
+        await self.device_svc.reconcile_user(username, work=work)
         await self.db.delete_metadata(f"user_sync_pending:{username}")
 
     @panel_mutation
@@ -244,8 +171,7 @@ class UserPanelService(UserIdentityService):
     @panel_mutation
     async def reconcile_user(self, username: str) -> None:
         self.require_panels()
-        await self._recover_reset(username)
+        await self.device_svc.recover_user(username)
         await self.require_recovered(username)
         await self.db.set_metadata(f"user_sync_pending:{username}", "enabled")
-        await self.add_users(username, _called_internally=True, work="background")
         await self._sync_enabled(username, work="background")

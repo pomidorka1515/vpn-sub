@@ -7,7 +7,7 @@ import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from quart import Quart
@@ -633,7 +633,8 @@ async def test_subscription_json_respects_profile_eligibility(
         force_json=force_json,
     )
     assert status == 200
-    subscription.user_svc.user_by_token.assert_awaited_once_with("tok")
+    # Authorize before cache use and again after asynchronous generation.
+    assert subscription.user_svc.user_by_token.await_args_list == [call("tok"), call("tok")]
     subscription.user_svc.user.assert_not_awaited()
     subscription.bandwidth_svc.subscription_bandwidth.assert_awaited_once_with("alice", "user-uuid")
     assert not subscription.audit_svc.mock_calls

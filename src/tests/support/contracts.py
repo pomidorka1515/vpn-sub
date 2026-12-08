@@ -26,6 +26,19 @@ if TYPE_CHECKING:
     from session.transport import XUiPanelTransport
 
 
+__all__: list[str] = [
+    "AppOverrides",
+    "CodeOverrides",
+    "CreateUserOverrides",
+    "FakePanelOptions",
+    "ProfileOverrides",
+    "SessionExtras",
+    "SessionOptions",
+    "UserInfoOverrides",
+    "UserRecordOverrides",
+]
+
+
 class UserInfoOverrides(TypedDict, total=False):
     _: str
     token: str
@@ -51,6 +64,9 @@ class CodeOverrides(TypedDict, total=False):
 
 
 class UserRecordOverrides(TypedDict, total=False):
+    account_id: str
+    device_limit: int
+    panel_email: str
     username: str
     uuid: str
     token: str

@@ -17,8 +17,9 @@ from .browser import _browser_strings
 
 if TYPE_CHECKING:
     from core import Subscription
+    from custom_types import UserRecord
 
-__all__ = ["get_subscription"]
+__all__ = ["get_subscription", "invalidate_tokens"]
 
 
 _SUBSCRIPTION_CACHE_TTL = 5.0
@@ -31,11 +32,45 @@ class _CachedResponse:
     status: int
     headers: dict[str, str]
     expires_at: float
+    authority: tuple[object, ...]
 
 
 _subscription_cache: WeakKeyDictionary[
     object, OrderedDict[tuple[str, str, str], _CachedResponse]
 ] = WeakKeyDictionary()
+
+
+def invalidate_tokens(obj: Subscription, tokens: set[str]) -> None:
+    cache = _subscription_cache.get(obj)
+    if cache is not None:
+        for key in list(cache):
+            if key[0] in tokens:
+                del cache[key]
+
+
+def _authority(user: UserRecord) -> tuple[object, ...]:
+    # Keep only subscription-relevant state, never web sessions or password hashes.
+    return tuple(
+        user.get(field)
+        for field in (
+            "account_id",
+            "username",
+            "uuid",
+            "fingerprint",
+            "displayname",
+            "panel_email",
+            "enabled",
+            "enabled_time",
+            "enabled_wl",
+            "admin_disabled",
+            "admin_disabled_wl",
+            "expires_at",
+            "bw_limit_gb",
+            "bw_used",
+            "wl_limit_gb",
+            "wl_used",
+        )
+    )
 
 
 def _private_response(response: Response, status: int) -> tuple[Response, int]:
@@ -47,6 +82,7 @@ def _private_response(response: Response, status: int) -> tuple[Response, int]:
 def _cached_response(
     obj: Subscription,
     key: tuple[str, str, str],
+    authority: UserRecord,
 ) -> tuple[Response, int] | None:
     cache = _subscription_cache.get(obj)
     if cache is None:
@@ -55,7 +91,7 @@ def _cached_response(
     cached = cache.get(key)
     if cached is None:
         return None
-    if cached.expires_at <= time.monotonic():
+    if cached.expires_at <= time.monotonic() or cached.authority != _authority(authority):
         del cache[key]
         return None
     cache.move_to_end(key)
@@ -67,16 +103,23 @@ async def _store_response(
     key: tuple[str, str, str],
     response: Response,
     status: int,
+    authority: UserRecord,
 ) -> tuple[Response, int]:
     cache = _subscription_cache.setdefault(obj, OrderedDict())
     body = await response.get_data()
     if isinstance(body, str):
         body = body.encode()
+    # Body generation and buffering can yield while reset/delete revokes the
+    # slot. Authorize again after the last await, including cached responses.
+    current = await obj.user_svc.user_by_token(key[0])
+    if current is None or _authority(current) != _authority(authority):
+        return _private_response(*err("Subscription changed; fetch again.", 401))
     cache[key] = _CachedResponse(
         body=body,
         status=status,
         headers=dict(response.headers),
         expires_at=time.monotonic() + _SUBSCRIPTION_CACHE_TTL,
+        authority=_authority(authority),
     )
     cache.move_to_end(key)
     while len(cache) > _SUBSCRIPTION_CACHE_SIZE:
@@ -146,10 +189,6 @@ async def get_subscription(
         if browser:
             return await _browser_response(obj, lang, token_required=True, auth_token=auth_token)
         return _private_response(*err("Invalid token.", 401))
-    if not browser:
-        cached = _cached_response(obj, cache_key)
-        if cached is not None:
-            return cached
     user = await obj.user_svc.user_by_token(token)
     username = user["username"] if user else None
 
@@ -159,10 +198,15 @@ async def get_subscription(
         return _private_response(*err("Invalid token.", 401))
     if browser:
         return await _browser_response(obj, lang, dashboard=True)
+    cached = _cached_response(obj, cache_key, user)
+    if cached is not None:
+        return cached
     if lang not in {"ru", "en"}:
         return _private_response(*err("Language can be either 'ru' or 'en'", 400))
 
-    bandwidths = await obj.bandwidth_svc.subscription_bandwidth(username, user["uuid"])
+    bandwidths = await obj.bandwidth_svc.subscription_bandwidth(
+        user.get("panel_email", username), user["uuid"]
+    )
 
     cfg = obj.res.cfg.snapshot()
     lang_cfg = obj.res.lang_cfg.snapshot()
@@ -258,7 +302,7 @@ async def get_subscription(
             ),
             200,
         )
-        return await _store_response(obj, cache_key, response, response_status)
+        return await _store_response(obj, cache_key, response, response_status, user)
 
     response, response_status = _private_response(
         Response(
@@ -279,4 +323,4 @@ async def get_subscription(
         ),
         200,
     )
-    return await _store_response(obj, cache_key, response, response_status)
+    return await _store_response(obj, cache_key, response, response_status, user)

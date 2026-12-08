@@ -12,6 +12,7 @@ from .common import SharedCoreResources
 from .services.account import AccountService
 from .services.bandwidth import BandwidthService
 from .services.code import BusinessCodeService, CodeService
+from .services.device import DeviceService
 from .services.leaderboard import LeaderboardService
 from .services.panel import PanelService
 from .services.password import PasswordService
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
     from .common import Snapshot
     from .coordination import MutationCoordinator
     from .services.audit import AuditService
+
+__all__: list[str] = ["Subscription"]
 
 
 @no_rename
@@ -71,6 +74,8 @@ class Subscription:
         )
         self.audit_svc = audit_svc
         self.panel_svc = PanelService(self.res)
+        self.device_svc = DeviceService(self.res, audit_svc=self.audit_svc, panel_svc=self.panel_svc)
+        self.device_svc.invalidate_tokens = self._invalidate_tokens
         self.update_svc = UpdateService(self.res, panel_svc=self.panel_svc)
         self.password_svc = PasswordService(self.res)
         self.user_svc = CommonUserService(self.res)
@@ -86,6 +91,7 @@ class Subscription:
             password_svc=self.password_svc,
             audit_svc=self.audit_svc,
             bandwidth_svc=self.bandwidth_svc,
+            device_svc=self.device_svc,
         )
         self.code_svc = CodeService(
             self.res,
@@ -127,9 +133,15 @@ class Subscription:
         async with self._start_lock:
             if self._started:
                 return
+            await self.device_svc.recover_pending()
             await self.business_code_svc.recover_rollback_failures()
             await self.business_svc.recover_pending()
             self._started = True
+
+    def _invalidate_tokens(self, tokens: set[str]) -> None:
+        from builders.subscription import invalidate_tokens
+
+        invalidate_tokens(self, tokens)
 
     async def close(self) -> None:
         if self._close_task is None:

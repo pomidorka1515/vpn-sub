@@ -18,6 +18,8 @@ from .panels import UserPanelService
 if TYPE_CHECKING:
     from ..panel import WorkClass
 
+__all__: list[str] = ["BusinessUserService"]
+
 
 class BusinessUserService(UserPanelService):
     @panel_mutation
@@ -27,25 +29,9 @@ class BusinessUserService(UserPanelService):
         *,
         work: WorkClass = "foreground",
     ) -> None:
+        del work
         self.require_panels()
-        # Retrying a failed delete is safe; other pending workflows reserve
-        # their identity until their own compensation has completed.
-        await self.user_svc.require_uuid_recovered(username)
-        if (
-            await self.db.registration_pending(username)
-            or await self.db.get_metadata(f"user_create_pending:{username}") is not None
-        ):
-            raise ConflictError("User requires registration recovery") from None
-        user = await self.user_svc.user(username)
-        key = f"user_delete_pending:{username}"
-        await self.db.set_metadata(key, json.dumps({"uuid": user["uuid"]}))
-        await self.rollback_panel_clients(username, expected_uuid=user["uuid"], work=work)
-        await self.db.delete_user(username)
-        await self.db.delete_metadata(f"user_sync_pending:{username}")
-        await self.db.delete_metadata(f"user_reset_pending:{username}")
-        await self.db.delete_metadata(key)
-        await self._drop_cache()
-        await self.audit_svc.audit_committed(name="user_delete", info={"username": username})
+        await self.device_svc.delete_account(username)
 
     @panel_mutation
     async def add_new_user(
@@ -107,24 +93,11 @@ class BusinessUserService(UserPanelService):
                 ext_username=external,
                 ext_password_hash=hashed,
                 pending_sync=True,
+                device_targets=await self.device_svc.targets(),
             )
         except DuplicateError as exc:
             raise ConflictError("Username or external username exists") from exc
-        # Marker precedes writes and remains if panel cleanup cannot finish.
-        try:
-            await self.add_users(username, _called_internally=True)
-        except Exception as exc:
-            try:
-                await self.rollback_panel_clients(username, expected_uuid=userid)
-                await self.db.rollback_created_user(username, userid)
-            except Exception:
-                self.log.critical(
-                    "new user rollback failed for %s; marker retained",
-                    username,
-                    exc_info=True,
-                )
-            raise exc from None
-        await self.db.delete_metadata(f"user_create_pending:{username}")
+        await self.device_svc.provision_account(username)
         result = NewUserInfo(
             username=username,
             token=token,

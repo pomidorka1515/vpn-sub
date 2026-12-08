@@ -3,13 +3,15 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from errors import ConflictError, NotFoundError
+from errors import ConflictError, NotFoundError, ValidationError
 
 from ...common import BaseService
 from ...coordination import user_mutation
 
 if TYPE_CHECKING:
     from custom_types import UserRecord
+
+__all__: list[str] = ["CommonUserService", "valid_subscription_token"]
 
 
 def valid_subscription_token(token: str) -> bool:
@@ -43,7 +45,8 @@ class CommonUserService(BaseService):
         return await self.db.list_user_records()
 
     async def get_token(self, username: str) -> str:
-        return (await self.user(username))["token"]
+        await self.user(username)
+        raise ValidationError("Select a device to reveal its subscription link") from None
 
     async def auth_token_to_user(self, auth_token: str) -> str | None:
         return await self.db.auth_token_to_user(auth_token) if len(auth_token) == 100 else None

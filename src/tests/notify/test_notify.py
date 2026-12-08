@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from db import Database
     from tests.support.contracts import UserRecordOverrides
 
+__all__: list[str] = []
+
 TEXTS = {
     "en": {
         "warning_expiry_soon": "{days} days",
@@ -32,6 +34,8 @@ TEXTS = {
 
 def _state(**overrides: Unpack[UserRecordOverrides]) -> UserRecord:
     row: UserRecord = {
+        "account_id": "alice-account",
+        "device_limit": 1,
         "username": "alice",
         "uuid": "u",
         "token": "t",

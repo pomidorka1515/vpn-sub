@@ -16,11 +16,13 @@ if TYPE_CHECKING:
     from .password import PasswordService
     from .user import BusinessUserService, CommonUserService
 
+__all__: list[str] = ["AccountService", "PasswordReset"]
+
 
 @dataclass(frozen=True)
 class PasswordReset:
     username: str
-    uuid: str
+    account_id: str
     external: str
     password_hash: str | None
     expires: float
@@ -57,7 +59,7 @@ class AccountService(BaseService):
         }
         token = secrets.token_urlsafe(56)
         self._password_resets[token] = PasswordReset(
-            username, user["uuid"], external, user["ext_password_hash"], now + 3600
+            username, user["account_id"], external, user["ext_password_hash"], now + 3600
         )
         conf = self.cfg.view()
         prefix = "/".join(part for part in conf["uri"].split("/") if part)
@@ -72,7 +74,7 @@ class AccountService(BaseService):
                 reset.expires > time.monotonic()
                 and self._password_resets.get(token or "") is reset
                 and user is not None
-                and user["uuid"] == reset.uuid
+                and user["account_id"] == reset.account_id
                 and user["ext_username"] == reset.external
                 and user["ext_password_hash"] == reset.password_hash
             ):

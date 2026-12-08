@@ -17,9 +17,12 @@ if TYPE_CHECKING:
     from ...common import SharedCoreResources
     from ..audit import AuditService
     from ..bandwidth import BandwidthService
+    from ..device import DeviceService
     from ..panel import PanelService
     from ..password import PasswordService
     from .common import CommonUserService
+
+__all__: list[str] = ["BusinessUserBase"]
 
 
 class BusinessUserBase(BaseService):
@@ -32,6 +35,7 @@ class BusinessUserBase(BaseService):
         password_svc: PasswordService,
         audit_svc: AuditService,
         bandwidth_svc: BandwidthService,
+        device_svc: DeviceService,
     ) -> None:
         super().__init__(res)
         self.user_svc = user_svc
@@ -39,9 +43,11 @@ class BusinessUserBase(BaseService):
         self.password_svc = password_svc
         self.audit_svc = audit_svc
         self.bandwidth_svc = bandwidth_svc
+        self.device_svc = device_svc
 
     async def require_recovered(self, username: str, *, allow_reset: bool = False) -> None:
         """A retained identity is reserved for recovery, not a new workflow."""
+        await self.device_svc.require_recovered(username)
         # Only update_uuid's validated durable reset replay may bypass this.
         # Standalone UUID failures require manual repair and explicit clearance.
         if not allow_reset:
