@@ -75,7 +75,7 @@ async def test_recovery_rechecks_create_marker_after_waiting_for_ownership(
     async def finish_creation(key_to_delete: str) -> None:
         if key_to_delete == key:
             creation_ready.set()
-            await snapshot_taken.wait()
+            await asyncio.wait_for(snapshot_taken.wait(), timeout=5)
         await delete_metadata(key_to_delete)
         if key_to_delete == key and replacement is not None:
             await async_db.set_metadata(key, replacement)
@@ -94,7 +94,7 @@ async def test_recovery_rechecks_create_marker_after_waiting_for_ownership(
             creation = group.create_task(
                 sub.business_svc.add_new_user("alice", "Alice", userid=NEW_UUID),
             )
-            await creation_ready.wait()
+            await asyncio.wait_for(creation_ready.wait(), timeout=5)
             group.create_task(sub.business_svc.recover_pending())
         assert creation.result().uuid == NEW_UUID
         user = await async_db.get_user("alice")
@@ -122,7 +122,7 @@ async def test_registration_recovery_does_not_rollback_confirmed_registration(
 
     async def delayed_confirm(username: str) -> None:
         confirmation_ready.set()
-        await recovery_waiting.wait()
+        await asyncio.wait_for(recovery_waiting.wait(), timeout=5)
         await confirm(username)
 
     async def observe_run[T](
@@ -146,7 +146,7 @@ async def test_registration_recovery_does_not_rollback_confirmed_registration(
                     ext_password="secret",
                 ),
             )
-            await confirmation_ready.wait()
+            await asyncio.wait_for(confirmation_ready.wait(), timeout=5)
             group.create_task(sub.business_code_svc.recover_rollback_failures())
         created = registration.result()
         user = await async_db.get_user("alice")
@@ -199,7 +199,7 @@ async def test_registration_recovery_skips_replaced_pending_identity(
         async def replace_and_release() -> asyncio.Task[None]:
             await register(NEW_UUID, "first")
             recovery = asyncio.create_task(sub.business_code_svc.recover_rollback_failures())
-            await recovery_waiting.wait()
+            await asyncio.wait_for(recovery_waiting.wait(), timeout=5)
             await async_db.rollback_registration_sync("alice", (NEW_UUID, "first", False))
             await register(USER_UUID, "second")
             return recovery

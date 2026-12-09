@@ -76,7 +76,7 @@ async def test_cancelled_registration_settles_siblings_then_compensates(
                 ext_password="secret",
             ),
         )
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -132,7 +132,7 @@ async def test_reset_delete_race_does_not_resurrect_client(
     reset = asyncio.create_task(sub.business_svc.reset_user("alice"))
     delete: asyncio.Task[None] | None = None
     try:
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=5)
         delete = asyncio.create_task(sub.business_svc.delete_user("alice"))
         await asyncio.sleep(0)
         assert panel.clients

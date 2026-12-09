@@ -25,6 +25,7 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +57,9 @@ jobs:
           npm --prefix frontend run build
 
       - name: "run ${{ matrix.command }}"
-        run: "uv run --locked ${{ matrix.command }}"
+        # A stuck test must not consume the default six-hour job limit.
+        timeout-minutes: 10
+        run: "uv run --locked ${{ matrix.command }} ${{ matrix.command == 'pytest' && '-v -o faulthandler_timeout=60' || '' }}"
         env:
           PYRIGHT_PYTHON_IGNORE_WARNINGS: "1"
 
