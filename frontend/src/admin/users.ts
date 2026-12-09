@@ -8,9 +8,10 @@ import type { AdminState } from './bootstrap';
 import { button, checkbox, element, input } from './context';
 import type { AdminContext } from './context';
 import { USER_FIELD_PERMISSIONS } from './permissions';
+import { createAdminDevices } from './devices';
 
 export function initUsers(
-  { doc, t, api, toast, confirm, loadGen, can = () => true }: AdminContext,
+  { doc, t, api, toast, confirm, loadGen, can = () => true, onUnauthorized }: AdminContext,
   state: AdminState,
 ): () => void {
   const listeners = new AbortController();
@@ -28,6 +29,10 @@ export function initUsers(
     return dialog;
   };
   const detail = getDialog('userDetailCard');
+  const devices = createAdminDevices(
+    { doc, t, api, toast, confirm, can, ...(onUnauthorized ? { onUnauthorized } : {}) },
+    state,
+  );
   const edit = getDialog('userEditDialog');
   const localDateTime = (date: Date): string =>
     new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -56,6 +61,7 @@ export function initUsers(
   const options = (): { okText: string; cancelText: string } => ({ okText: t('confirm'), cancelText: t('cancel') });
   function hideDetail(): void {
     detailGeneration++;
+    devices.clear();
     resetAvailable = false;
     button(doc, 'btnPasswordReset').disabled = true;
     if (detail.open) detail.close();
@@ -138,6 +144,7 @@ export function initUsers(
   }
   async function viewUser(username: string, trigger: HTMLButtonElement, editing = false): Promise<void> {
     const generation = ++detailGeneration;
+    if (!editing) devices.clear();
     await withBusy(trigger, async () => {
       const res = await api('GET', `/api/user/info?user=${encodeURIComponent(username)}`);
       if (disposed || generation !== detailGeneration) return;
@@ -243,8 +250,6 @@ export function initUsers(
       element(doc, 'userDetailInfo').innerHTML =
         row('internal_user', username) +
         row('display_name', user['displayname']) +
-        row('uuid', user['uuid']) +
-        row('token', user['token']) +
         row('fingerprint', user['fingerprint']) +
         trafficRow('total_traffic', bandwidth['total']) +
         trafficRow('wl_total_traffic', bandwidth['wl_total']) +
@@ -263,6 +268,7 @@ export function initUsers(
       result.innerHTML = '';
       result.hidden = true;
       if (!detail.open) detail.showModal();
+      devices.open(username);
     });
   }
   async function saveUser(): Promise<void> {
@@ -328,24 +334,6 @@ export function initUsers(
         void loadUsers();
         hideDetail();
       } else toast(res?.msg || t('error'), 'error');
-    });
-  }
-  async function resetUser(): Promise<void> {
-    const username = state.selectedUser;
-    if (!username || !(await confirm(t('confirm_reset_user') + '\n' + username, t('confirm'), options())) || disposed)
-      return;
-    await withBusy(button(doc, 'btnDoReset'), async () => {
-      const res = await api('POST', '/api/user/reset', { user: username });
-      if (disposed || state.selectedUser !== username) return;
-      const result = element(doc, 'userDetailResult');
-      if (res?.success && isRecord(res.obj)) {
-        result.innerHTML = `<div class="result-title ok">${t('ok')}</div><div class="result-msg">${t('uuid')}: ${escapeHtml(res.obj['uuid'])}<br>${t('token')}: ${escapeHtml(res.obj['token'])}</div>`;
-        result.className = 'result-box success';
-      } else {
-        result.innerHTML = `<div class="result-title err">${t('error')}</div><div class="result-msg">${escapeHtml(res?.msg || t('error'))}</div>`;
-        result.className = 'result-box error';
-      }
-      result.hidden = false;
     });
   }
   async function issuePasswordReset(): Promise<void> {
@@ -473,9 +461,6 @@ export function initUsers(
     void addUser();
   });
   bind('btnCloseDetail', hideDetail);
-  bind('btnDoReset', () => {
-    void resetUser();
-  });
   bind('btnPasswordReset', () => {
     void issuePasswordReset();
   });
@@ -521,6 +506,7 @@ export function initUsers(
       () => {
         if (dialog === detail) {
           detailGeneration++;
+          devices.clear();
           state.selectedUser = null;
         }
         if (dialog === edit) editingUser = null;
@@ -534,6 +520,7 @@ export function initUsers(
   });
   return () => {
     disposed = true;
+    devices.clear();
     detailGeneration++;
     listeners.abort();
     if (edit.open) edit.close();

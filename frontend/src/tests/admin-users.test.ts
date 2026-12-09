@@ -244,8 +244,8 @@ describe('admin user management', () => {
     expect(requiredInstance(document.getElementById('userEditDialog'), HTMLDialogElement).open).toBe(false);
     expect(required(document.getElementById('userDetailInfo')).textContent).toContain('Bob');
   });
-  it('shows all-time traffic and only displays reset results when available', async () => {
-    const { api, load, click, state } = setup();
+  it('shows all-time traffic without exposing legacy credentials', async () => {
+    const { api, load, state } = setup();
     await load(['alice', 'bob']);
     const views = document.querySelectorAll<HTMLButtonElement>('[data-user-action="view"]');
     const result = required(document.getElementById('userDetailResult'));
@@ -265,7 +265,8 @@ describe('admin user management', () => {
       expect(state.selectedUser).toBe('alice');
     });
     const info = required(document.getElementById('userDetailInfo'));
-    expect(info.textContent).toContain(token);
+    expect(info.textContent).not.toContain(token);
+    expect(document.getElementById('btnDoReset')).toBeNull();
     expect(info.textContent).toContain('total_traffic3.00 gb_unit');
     expect(info.textContent).toContain('wl_total_traffic500.00 mb_unit');
     const breakdowns = info.querySelectorAll('.traffic-breakdown');
@@ -274,12 +275,6 @@ describe('admin user management', () => {
     expect(breakdowns[0]?.textContent).toBe('↑ 1.00 gb_unit / ↓ 2.00 gb_unit');
     expect(breakdowns[1]?.textContent).toBe('↑ 0 byte_unit / ↓ 500.00 mb_unit');
     expect(result.hidden).toBe(true);
-    api.mockResolvedValueOnce(success({ uuid: 'new-uuid', token }));
-    click('btnDoReset');
-    await vi.waitFor(() => {
-      expect(result.hidden).toBe(false);
-    });
-    expect(result.textContent).toContain(token);
     api.mockResolvedValueOnce(success({ bandwidth: { total: { total: 0 } } }));
     required(views[1]).click();
     await vi.waitFor(() => {
@@ -293,12 +288,6 @@ describe('admin user management', () => {
       '↑ na / ↓ na',
       '↑ na / ↓ na',
     ]);
-    api.mockResolvedValueOnce({ success: false, msg: 'failed', status: 400 });
-    click('btnDoReset');
-    await vi.waitFor(() => {
-      expect(result.hidden).toBe(false);
-    });
-    expect(result.textContent).toContain('failed');
   });
   it('validates required fields and preserves password whitespace in add requests', async () => {
     const { api, click, input, toast } = setup();

@@ -1,16 +1,17 @@
 import { sharedMessage } from '../shared/messages';
-import type { ApiResult } from '../shared/api';
+import type { ApiOptions, ApiResult } from '../shared/api';
 import type { DialogOptions } from '../shared/dialogs';
 import type { Translate } from '../shared/formatting';
 
 export interface AdminContext {
   doc: Document;
   t: Translate;
-  api: (method: string, path: string, body?: unknown) => Promise<ApiResult | null>;
+  api: (method: string, path: string, body?: unknown, options?: ApiOptions) => Promise<ApiResult | null>;
   toast: (message: string, kind?: string) => void;
   confirm: (message: string, title?: string, options?: DialogOptions) => Promise<boolean | string | null>;
   loadGen: (key: string) => () => boolean;
   can?: (permission: string) => boolean;
+  onUnauthorized?: () => void;
 }
 
 export function element(doc: Document, id: string): HTMLElement {

@@ -761,6 +761,27 @@
   margin-top: 16px;
   flex-wrap: wrap;
 }
+.admin-devices {
+  margin-top: 20px;
+  overflow-wrap: anywhere;
+}
+.admin-devices h3 {
+  margin: 20px 0 8px;
+}
+.admin-device-item {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.admin-device-item .detail-actions {
+  margin-top: 8px;
+}
+.admin-device-secret img {
+  display: block;
+  max-width: min(100%, 300px);
+}
+.admin-device-secret input {
+  max-width: 100%;
+}
 
 .users-table {
   border: 1px solid var(--border);

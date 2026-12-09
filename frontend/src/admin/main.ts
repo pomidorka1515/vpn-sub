@@ -65,7 +65,7 @@ export function initAdmin(): () => void {
   });
   const transport = createApi(() => auth.config, i18n.t, notifications.toast, fetch);
   const can = (permission: string): boolean => allows(state.permissions, permission);
-  const api: AdminContext['api'] = async (method, path, body) => {
+  const api: AdminContext['api'] = async (method, path, body, options) => {
     const missing = missingPermission(state, path, body);
     if (missing)
       return {
@@ -74,13 +74,14 @@ export function initAdmin(): () => void {
         msg: i18n.t('permission_missing').replace('{permission}', missing),
         obj: { required_permission: missing },
       };
-    return transport(method, path, body);
+    return transport(method, path, body, options);
   };
   const context: AdminContext = {
     doc,
     t: i18n.t,
     api,
     can,
+    onUnauthorized: () => auth.config.on401?.(),
     toast: notifications.toast,
     confirm: dialogs.confirmDialog,
     loadGen: createLoadGeneration(),

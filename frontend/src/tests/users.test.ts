@@ -64,7 +64,7 @@ it('renders three labeled SVG actions and opens unlimited user details in an aud
     expect(dialog.open).toBe(true);
   });
   expect(dialog.classList.contains('log-dialog')).toBe(true);
-  expect(dialog.querySelectorAll('.info-value')).toHaveLength(11);
+  expect(dialog.querySelectorAll('.info-value')).toHaveLength(9);
   expect([...dialog.querySelectorAll('.info-value')].filter((value) => value.textContent === '∞')).toHaveLength(3);
   expect(required(document.getElementById('btnEditDetail')).querySelector('svg')).not.toBeNull();
 });

@@ -119,7 +119,7 @@ export function createAdminBootstrap(state: AdminState, deps: Dependencies) {
         content?.prepend(notice);
         doc
           .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-            '#btnShowAdd, #btnDoReset, #btnDoDelete, #btnDoAdd, #btnDoRefresh, #btnLoadOnline, #onlineKeyed',
+            '#btnShowAdd, #btnDoDelete, #btnDoAdd, #btnDoRefresh, #btnLoadOnline, #onlineKeyed',
           )
           .forEach((button) => {
             button.disabled = true;
