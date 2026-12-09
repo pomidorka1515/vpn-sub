@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
 
 import pytest
 from quart import request
@@ -242,14 +241,15 @@ async def test_factory_schema_verbose_and_browser_assets(
             fingerprint="chrome",
             displayname="Alice",
         )
-        connection = MagicMock(wraps=deps.db.connection)
-        monkeypatch.setattr(deps.db, "connection", connection)
         client_response = await client.get(
             f"/sub?token={token}&lang=en",
             headers={"User-Agent": "v2ray"},
         )
         assert client_response.status_code == 200
-        assert connection.call_count == 1
+        async with deps.db.connection() as conn:
+            device = await conn.row("SELECT last_fetch_at FROM devices WHERE token = ?", (token,))
+        assert device is not None
+        assert device["last_fetch_at"] is not None
         response = await client.get(
             f"/sub?token={token}&lang=en",
             headers={"User-Agent": "Mozilla/5.0 Chrome/122.0.0.0"},
@@ -846,9 +846,16 @@ async def test_access_logging_redacts_tokens(caplog: pytest.LogCaptureFixture) -
             headers={"User-Agent": "Happ/1 agentsecret"},
         )
         await app.test_client().get("/api/state/polling")
+        await app.test_client().get(
+            "/private-token-203.0.113.9?uuid=private-uuid",
+            headers={"User-Agent": "private-agent 203.0.113.8"},
+            scope_base={"client": ("203.0.113.7", 1234)},
+        )
     assert "secret" not in caplog.text
     assert "hidden" not in caplog.text
+    assert "203.0.113" not in caplog.text
+    assert "private-" not in caplog.text
     records = [record for record in caplog.records if record.name == "HTTP"]
     assert records[0].levelno == logging.DEBUG
-    assert '/sub?token=... HTTP/1.1" \x1b[32m200\x1b[0m 2b "-"' in records[0].getMessage()
+    assert '/<redacted> HTTP/1.1" \x1b[32m200\x1b[0m 2b "-"' in records[0].getMessage()
     assert records[1].levelno == 5

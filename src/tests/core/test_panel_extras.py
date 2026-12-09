@@ -195,19 +195,20 @@ async def test_client_traffic_quotes_email_in_path(
 
 
 @pytest.mark.asyncio
-async def test_get_client_raises_with_panel_msg_on_rejection(
+async def test_get_client_hides_panel_msg_on_rejection(
     subscription: Subscription,
 ) -> None:
     panel = FakePanel(
         get_payload={"success": False, "msg": "database is locked", "obj": None},
     )
-    with pytest.raises(PanelRejectedError, match="database is locked"):
+    with pytest.raises(PanelRejectedError, match="client query failed") as caught:
         (
             await subscription.panel_svc.get_client(
                 (await panel_client(subscription, panel)),
                 "alice",
             )
         )
+    assert "database is locked" not in str(caught.value)
 
 
 @pytest.mark.asyncio
@@ -342,9 +343,10 @@ async def test_is_online_requires_healthy_panel(
     database: Database,
 ) -> None:
     (await create_alice(database))
+    devices = await database.list_usage_devices()
     panel = FakePanel(
         name="panel",
-        post_payload={"success": True, "obj": ["alice"]},
+        post_payload={"success": True, "obj": [devices[0]["panel_email"]]},
     )
     subscription = await make_subscription(database, panels=[panel])
     assert await subscription.panel_svc.is_online("alice")

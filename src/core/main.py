@@ -17,6 +17,8 @@ from .services.leaderboard import LeaderboardService
 from .services.panel import PanelService
 from .services.password import PasswordService
 from .services.refresh import RefreshService
+from .services.security_audit import SecurityAudit
+from .services.security_observations import SecurityObservations
 from .services.telegram import TelegramService
 from .services.updates import UpdateService
 from .services.user import BusinessUserService, CommonUserService
@@ -73,6 +75,8 @@ class Subscription:
             verbose=verbose,
         )
         self.audit_svc = audit_svc
+        self.security_audit = SecurityAudit(db, audit_svc)
+        self.security_observations = SecurityObservations()
         self.panel_svc = PanelService(self.res)
         self.device_svc = DeviceService(self.res, audit_svc=self.audit_svc, panel_svc=self.panel_svc)
         self.device_svc.invalidate_tokens = self._invalidate_tokens
@@ -133,6 +137,7 @@ class Subscription:
         async with self._start_lock:
             if self._started:
                 return
+            await self.security_audit.prune()
             await self.device_svc.recover_pending()
             await self.business_code_svc.recover_rollback_failures()
             await self.business_svc.recover_pending()
@@ -150,6 +155,9 @@ class Subscription:
         await asyncio.shield(self._close_task)
 
     async def _close(self) -> None:
-        await self.update_svc.close()
-        await self.res.coordinator.registry.drain()
-        await self.panel_svc.close()
+        try:
+            await self.update_svc.close()
+            await self.res.coordinator.registry.drain()
+            await self.panel_svc.close()
+        finally:
+            self.security_observations.clear()

@@ -55,8 +55,10 @@ class AuditService:
         """
         try:
             await self.audit(name=name, info=info)
-        except Exception as exc:
-            raise CommittedAuditError(result=result) from exc
+        except Exception:
+            # Store errors can contain untrusted payloads or credentials; task
+            # failure logging must not print the original exception chain.
+            raise CommittedAuditError(result=result) from None
 
 
 type AUDIT_VALUES = Literal[
@@ -65,6 +67,8 @@ type AUDIT_VALUES = Literal[
     "device_limit_update",
     "security_ban_lift",
     "security_strikes_clear",
+    "security_detection_summary",
+    "security_transition",
     "user_refresh",
     "user_delete",
     "user_reset",

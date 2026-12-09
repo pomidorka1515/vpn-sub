@@ -23,6 +23,7 @@ from errors import (
 from ..common import BaseService
 from ..coordination import panel_mutation, user_mutation
 from .client_payload import client_payload_from
+from .security_audit import record_security_event
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -806,6 +807,7 @@ class DeviceService(BaseService):
                 (account[0],),
             )
             if changed:
+                await record_security_event(conn, str(account[0]), "ban_lift")
                 await conn.execute(
                     "INSERT INTO app_metadata(key, value) VALUES (?, 'enabled') "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -826,13 +828,17 @@ class DeviceService(BaseService):
     @user_mutation
     async def clear_strikes(self, username: str) -> None:
         async with self.db.transaction(immediate=True) as conn:
+            account = await conn.row("SELECT account_id FROM users WHERE username = ?", (username,))
+            if account is None:
+                raise NotFoundError("User not found") from None
             changed = await conn.execute(
                 "UPDATE account_security SET strikes = 0, last_violation_at = NULL "
-                "WHERE account_id = (SELECT account_id FROM users WHERE username = ?)",
-                (username,),
+                "WHERE account_id = ?",
+                (account[0],),
             )
             if not changed:
                 raise NotFoundError("User not found") from None
+            await record_security_event(conn, str(account[0]), "strikes_clear")
         await self.audit_svc.audit_committed(
             name="security_strikes_clear", info={"username": username}
         )

@@ -82,7 +82,7 @@ class BusinessUserBase(BaseService):
             data = self.panel_svc.response_data(panel, response, what)
             if not data.get("success"):
                 raise PanelRejectedError(
-                    f"Panel {panel.name} {what} rejected: {data.get('msg')}"
+                    f"Panel {panel.name} {what} rejected"
                 ) from None
         except Exception as exc:
             try:

@@ -173,8 +173,8 @@ class PanelService(BaseService):
     ) -> dict[str, object]:
         try:
             raw: object = response.json()
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise PanelUnavailableError(f"Panel {panel.name} {what}: invalid JSON") from exc
+        except (ValueError, UnicodeDecodeError):
+            raise PanelUnavailableError(f"Panel {panel.name} {what}: invalid JSON") from None
         if response.status_code not in {200, 201}:
             raise PanelUnavailableError(
                 f"Panel {panel.name} {what}: HTTP {response.status_code}"
@@ -222,8 +222,8 @@ class PanelService(BaseService):
                     for row in inbounds
                     if (row.id in panel.inbounds_list) == (panel.mode == "whitelist")
                 ]
-            except Exception as exc:
-                raise PanelUnavailableError(f"Panel {panel.name} invalid inbounds") from exc
+            except Exception:
+                raise PanelUnavailableError(f"Panel {panel.name} invalid inbounds") from None
 
         return await self._inbounds[panel.name].get(2 if panel.local else 15, load)
 
@@ -243,7 +243,7 @@ class PanelService(BaseService):
         data = cls.response_data(panel, response, "client list")
         if not data.get("success"):
             raise PanelRejectedError(
-                f"Panel {panel.name} client list failed: {data.get('msg')}"
+                f"Panel {panel.name} client list failed"
             ) from None
         try:
             for item in cast(list[dict[str, object]], data["obj"]):
@@ -263,8 +263,8 @@ class PanelService(BaseService):
                 if client.traffic is not None
             ]
             return clients, TrafficSnapshot.from_rows(rows)
-        except Exception as exc:
-            raise PanelUnavailableError(f"Panel {panel.name} invalid client list") from exc
+        except Exception:
+            raise PanelUnavailableError(f"Panel {panel.name} invalid client list") from None
 
     async def list_update_traffic(self, panel: XUiSession) -> list[TrafficRow]:
         """Read only the identity and counters needed by dashboard updates."""
@@ -289,7 +289,7 @@ class PanelService(BaseService):
         data = cls.response_data(panel, response, "client list")
         if not data.get("success"):
             raise PanelRejectedError(
-                f"Panel {panel.name} client list failed: {data.get('msg')}"
+                f"Panel {panel.name} client list failed"
             ) from None
         try:
             rows = data["obj"]
@@ -332,8 +332,8 @@ class PanelService(BaseService):
                     )
                 )
             return result, TrafficSnapshot.from_rows(result)
-        except Exception as exc:
-            raise PanelUnavailableError(f"Panel {panel.name} invalid client list") from exc
+        except Exception:
+            raise PanelUnavailableError(f"Panel {panel.name} invalid client list") from None
 
     async def traffic_snapshot(
         self, panel: XUiSession, *, work: WorkClass = "background", allow_stale: bool = True
@@ -418,7 +418,7 @@ class PanelService(BaseService):
             if "record not found" in str(data.get("msg", "")).lower():
                 return None
             raise PanelRejectedError(
-                f"Panel {panel.name} client query failed: {data.get('msg')}"
+                f"Panel {panel.name} client query failed"
             ) from None
         raw = data.get("obj")
         if raw is None:
@@ -429,8 +429,8 @@ class PanelService(BaseService):
             if "inboundIds" in obj:
                 merged.setdefault("inboundIds", obj["inboundIds"] or [])
             return from_dict(PanelClient, merged)
-        except Exception as exc:
-            raise PanelUnavailableError(f"Panel {panel.name} invalid client") from exc
+        except Exception:
+            raise PanelUnavailableError(f"Panel {panel.name} invalid client") from None
 
     async def client_traffic(self, panel: XUiSession, email: str) -> ClientTraffic | None:
         data = self.response_data(
@@ -440,15 +440,15 @@ class PanelService(BaseService):
         )
         if not data.get("success"):
             raise PanelRejectedError(
-                f"Panel {panel.name} traffic query failed: {data.get('msg')}"
+                f"Panel {panel.name} traffic query failed"
             ) from None
         raw = data.get("obj")
         if raw is None:
             return None
         try:
             return from_dict(ClientTraffic, cast(dict[str, object], raw))
-        except Exception as exc:
-            raise PanelUnavailableError(f"Panel {panel.name} invalid traffic") from exc
+        except Exception:
+            raise PanelUnavailableError(f"Panel {panel.name} invalid traffic") from None
 
     async def _load_onlines(
         self,

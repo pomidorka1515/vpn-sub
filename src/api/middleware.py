@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qsl
 
 from loggers import Logger, color_status
 from loggers.level import TRACE, env_level
@@ -104,37 +102,16 @@ class ProxyMiddleware:
                     if 200 <= status < 300
                     else logging.INFO
                 )
-                client = scope.get("client")  # pyright: ignore[reportUnknownMemberType]  # Upstream extensions contain unparameterized dicts.
-                target = path
-                query = scope["query_string"].decode("latin1")
-                token_query = any(
-                    key == "token" for key, _ in parse_qsl(query, keep_blank_values=True)
-                )
-                if token_query:
-                    target += "?token=..."
-                user_agent = (
-                    "-"
-                    if token_query
-                    else dict(scope["headers"]).get(b"user-agent", b"-").decode("latin1")
-                )
-                user_agent = (
-                    re.sub(
-                        r"(?i)\b(token|password|secret|authorization)=([^\s&;]+)",
-                        r"\1=...",
-                        user_agent,
-                    )
-                    .replace('"', '\\"')
-                    .replace("\r", "")
-                    .replace("\n", "")
-                )
+                # Paths and agents are arbitrary user input, including tokens,
+                # UUIDs and IP literals. Log neither them nor the peer address.
                 log.log(
                     level,
                     '%s > "%s %s HTTP/%s" %s %db "%s"',
-                    (client or ("-", 0))[0],
+                    "-",
                     scope["method"],
-                    target,
+                    "/<redacted>",
                     scope["http_version"],
                     color_status(str(status)),
                     sent,
-                    user_agent,
+                    "-",
                 )

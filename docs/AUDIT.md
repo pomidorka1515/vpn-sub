@@ -5,6 +5,11 @@ Audit config location is usually `../audit.jsonl` unless edited.
 Administrator account/key management records metadata only, never passwords,
 key secrets, or browser/session credentials.  
 Subscription hits are not logged. Existing historical hit records are retained.
+HTTP access logs omit client addresses, request paths, query strings and user
+agents. Status, method, protocol and byte count remain available. Verbose panel
+request logs redact dynamic paths as well.
+Panel rejection and parsing errors omit upstream messages and exception chains
+that might contain credentials or raw addresses.
 The base format is:  
 ```jsonc  
 {  
@@ -34,8 +39,61 @@ For config edits, retain the request's changed key names and the response's comm
 - `code_delete`  
 - `config_update`  
 - `admin_auth_create`, `admin_auth_update`, `admin_auth_delete`  
+- `device_mutation`, `device_rename`, `device_limit_update`
+- `security_ban_lift`, `security_strikes_clear`, `security_detection_summary`, `security_transition`
   
 ## Action info  
+
+### Device and security actions
+
+`device_mutation` contains `username`, `device_id`, and `kind`; `device_rename`
+contains `username` and `device_id`; `device_limit_update` contains `username`
+and `limit`. Device names, panel identities, tokens, UUIDs and links are not
+included. A recovered device operation is audited when it completes. As with
+other committed mutations, an audit append failure is reported separately and
+is not automatically replayed.
+
+`security_ban_lift` and `security_strikes_clear` contain only `username` and
+represent separate administrative actions. A lift is recorded only when an
+active ban was changed. Credential-free security events are written in the
+same SQLite transaction as these state changes. They contain an account ID,
+opaque event and incident IDs, fixed event kind and timestamp, not IPs,
+credentials, user agents or free-form messages. Account deletion cascades to
+its events. Events are pruned on startup and hourly, with a one-hour safety
+margin before 90 days; a stopped process or failed database cleanup cannot
+perform deletion until it runs successfully again. Database backups and panel
+logs have independent retention and are not erased by this job. JSONL audit
+and its backups follow their existing independent retention policy.
+
+`security_detection_summary` contains only `from`, `to`, `valid_polls`,
+`degraded_polls`, `conflicts`, `bans`, and `delivery_failures`. The fixed-size
+in-memory counters saturate and are flushed at most once per five minutes;
+failed appends retain counts for a later retry. They may be lost on restart,
+and an uncertain append can be duplicated. No per-poll audit entry is written.
+`security_transition` contains only a fixed `kind` and a validated opaque
+`incident_id`. Producers insert `record_security_event` in their immediate state
+transaction, then call `transition_committed` only when insertion returned true.
+Repeated event kinds for the same account/incident are deduplicated using the
+event primary key. Audit append failure preserves the committed state/event and
+returns the existing committed-audit error; it does not replay the transition.
+The deduplication window ends when event retention removes the record. Use a new
+incident ID for a new episode. `security_notice` provides fixed alert bodies
+with an incident reference, accepting no raw observation or exception text.
+
+`Subscription.security_observations` is the shared volatile retention boundary:
+at most 1,024 snapshots with 32 canonical addresses each. Invalid/oversized
+snapshots invalidate their prior value; capacity rejection is unknown coverage,
+never proof of an empty observation. Reads and writes expire old snapshots;
+hourly maintenance removes idle snapshots after 23 hours, leaving a one-hour
+margin before 24 hours. Shutdown clears the store; restart starts empty. It is
+not persisted or included in object representations. Consumers must apply their
+own shorter freshness rules; a retention limit is not evidence of fresh activity.
+This does not control 3x-ui's own storage. A stopped/suspended process cannot run
+cleanup until resumed. The detector and notification transports are implemented
+in their own plan steps and must use these tested boundaries; these hooks do
+not imply that detection is already running.
+
+---
   
 ### `admin_auth_create`, `admin_auth_update`, `admin_auth_delete`  
 `info` is `{id, kind, actor}`: target identity ID, `accounts` or `tokens`, and the
@@ -106,13 +164,8 @@ Description: User's params were updated.
 ---  
   
 ### `user_update_uuid`  
-Description: User's UUID was updated.  
-```jsonc  
-{  
-    "username": "", // str, internal username  
-    "uuid": "",     // str, new UUID  
-}  
-```  
+Legacy historical action. Account-wide UUID updates are no longer supported;
+historical audit files may contain UUIDs and are not automatically rewritten.
   
 ---  
   

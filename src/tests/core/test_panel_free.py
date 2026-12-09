@@ -44,7 +44,7 @@ async def test_panel_workflows_have_no_side_effects(database: Database, tmp_path
             lambda: sub.business_svc.reset_user("alice"),
             lambda: sub.business_svc.add_users("alice"),
             lambda: sub.business_svc.apply_quota("missing"),
-            lambda: sub.business_svc.get_info("missing"),
+            lambda: sub.business_svc.get_account_info("missing"),
             lambda: sub.business_svc.reconcile_user("alice"),
             sub.business_svc.reconcile,
             sub.refresh_svc.refresh,

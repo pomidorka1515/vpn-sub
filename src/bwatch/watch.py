@@ -35,6 +35,8 @@ class BWatch(UsageJobs, QuotaJobs, SnapshotJobs, PanelJobs):
         ("Bandwidth", 15, (("bandwidth poll", "bandwidth_check"),)),
         ("Quota & Notifs", 120, (("periodic user check", "check"),)),
         ("Panels check", 300, (("panel health check", "panel_health_check"),)),
+        ("Security audit", 300, (("security summary", "flush_security_summary"),)),
+        ("Security retention", 3600, (("security event pruning", "prune_security_events"),)),
         (
             "Reconcile",
             7200,
@@ -125,6 +127,20 @@ class BWatch(UsageJobs, QuotaJobs, SnapshotJobs, PanelJobs):
 
     async def stop(self) -> None:
         await self.close()
+
+    async def flush_security_summary(self) -> None:
+        try:
+            await self.sub.security_audit.flush()
+        except Exception:
+            # An audit destination failure can contain arbitrary input.
+            self.log.error("security summary audit failed; counts retained")  # ruff: ignore[error-instead-of-exception]
+
+    async def prune_security_events(self) -> None:
+        self.sub.security_observations.prune()
+        try:
+            await self.sub.security_audit.prune()
+        except Exception:
+            self.log.error("security event pruning failed; will retry")  # ruff: ignore[error-instead-of-exception]
 
     async def _job(self, name: str, operation: Callable[[], Awaitable[None]]) -> None:
         if not self.sub.panels and name in {

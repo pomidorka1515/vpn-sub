@@ -176,7 +176,22 @@ async def test_unavailable_recovery_and_redaction(
                 "/secret/",
             )
         )
-        assert "panel/api/server/status" in output
+        assert "panel/api/<redacted>" in output
+    finally:
+        await panel.close()
+
+
+@pytest.mark.asyncio
+async def test_verbose_client_paths_do_not_log_identifiers(capfd: pytest.CaptureFixture[str]) -> None:
+    transport = FakePanelTransport(PanelResponse.from_json({"success": True}))
+    panel = client(transport, verbose=True)
+    await panel.start()
+    try:
+        await panel.post("panel/api/clients/update/private-uuid-and-ip-203.0.113.1")
+        output = capfd.readouterr().err
+        assert "panel/api/<redacted>" in output
+        assert "private-uuid" not in output
+        assert "203.0.113.1" not in output
     finally:
         await panel.close()
 

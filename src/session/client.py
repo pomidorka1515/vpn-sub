@@ -126,8 +126,8 @@ class XUiSession:
 
     def _request_target(self, url: str) -> str:
         route = url.removeprefix(self.base_url).split("?", 1)[0]
-        # Never log arbitrary absolute URLs, credentials or the secret prefix.
-        return f"/{route}" if route.startswith("panel/api/") else "/<redacted>"
+        # Client paths may contain panel identities or credentials.
+        return "/panel/api/<redacted>" if route.startswith("panel/api/") else "/<redacted>"
 
     def _down_response(self, reason: str) -> PanelResponse:
         return PanelResponse.from_json(

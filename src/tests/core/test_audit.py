@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from core import Subscription
     from db import Database
 
+__all__: list[str] = []
+
 
 class RecordingAudit:
     def __init__(self) -> None:
@@ -62,8 +64,7 @@ async def test_bonus_audit_failure_reports_committed_result(
         with pytest.raises(CommittedAuditError, match="Do not retry") as caught:
             await subscription.code_svc.apply_bonus_code(username="alice", code="bonus")
     assert isinstance(caught.value.result, dict)
-    assert caught.value.result["limit"] == 4
-    assert caught.value.result["uses"] == 1
+    assert caught.value.result == {"username": "alice"}
     assert (await subscription.user_svc.user("alice"))["bw_limit_gb"] == 4
     assert (await subscription.code_svc.get_code("bonus")).uses == 1
 
@@ -75,8 +76,10 @@ async def test_identity_audit_failure_preserves_committed_credentials(
     subscription: Subscription,
     operation: str,
 ) -> None:
+    device_id = ""
     if operation == "reset":
-        await create_alice(database)
+        await subscription.business_svc.add_new_user("alice", "Alice")
+        device_id = (await subscription.device_svc.list_devices("alice"))[1][0]["id"]
     if operation == "register":
         await subscription.code_svc.add_code("invite", "register")
 
@@ -84,7 +87,7 @@ async def test_identity_audit_failure_preserves_committed_credentials(
         if operation == "create":
             await subscription.business_svc.add_new_user("alice", "Alice")
         elif operation == "reset":
-            await subscription.business_svc.reset_user("alice")
+            await subscription.device_svc.reset_device("alice", device_id)
         else:
             await subscription.business_code_svc.register_with_code(
                 code="invite",
@@ -97,11 +100,16 @@ async def test_identity_audit_failure_preserves_committed_credentials(
     with patch.object(subscription.audit_svc, "audit", new=AsyncMock(side_effect=OSError)):
         with pytest.raises(CommittedAuditError) as caught:
             await mutate()
-    user = await subscription.user_svc.user("alice")
+    async with database.connection() as conn:
+        device = await conn.row("SELECT token, uuid, id FROM devices WHERE account_id = (SELECT account_id FROM users WHERE username = 'alice')")
+    assert device is not None
     result = caught.value.result
     assert isinstance(result, dict)
-    assert result["uuid"] == user["uuid"]
-    assert result["token"] == user["token"]
+    if operation == "reset":
+        assert result == {"device_id": device["id"]}
+    else:
+        assert result["uuid"] == device["uuid"]
+        assert result["token"] == device["token"]
     assert not await database.registration_pending("alice")
     assert await database.get_metadata("user_create_pending:alice") is None
     assert await database.get_metadata("user_reset_pending:alice") is None
@@ -165,21 +173,22 @@ async def test_update_params_drops_cache_before_reporting_audit_failure(
 
 
 @pytest.mark.asyncio
-async def test_reset_reports_pending_uuid_audit_even_if_reset_audit_succeeds(
+async def test_reset_audit_failure_has_no_credentials_and_is_not_replayed(
     database: Database,
     subscription: Subscription,
 ) -> None:
-    await create_alice(database)
+    await subscription.business_svc.add_new_user("alice", "Alice")
+    device_id = (await subscription.device_svc.list_devices("alice"))[1][0]["id"]
     with patch.object(
         subscription.audit_svc,
         "audit",
-        new=AsyncMock(side_effect=[OSError(), None]),
+        new=AsyncMock(side_effect=OSError()),
     ) as audit:
         with pytest.raises(CommittedAuditError) as caught:
-            await subscription.business_svc.reset_user("alice")
-    assert audit.await_count == 2
+            await subscription.device_svc.reset_device("alice", device_id)
+    assert audit.await_count == 1
     assert isinstance(caught.value.result, dict)
-    user = await subscription.user_svc.user("alice")
-    assert caught.value.result["uuid"] == user["uuid"]
-    assert caught.value.result["token"] == user["token"]
-    assert await database.get_metadata("user_reset_pending:alice") is None
+    assert caught.value.result == {"device_id": device_id}
+    assert audit.await_args is not None
+    assert audit.await_args.kwargs["info"] == {"username": "alice", "device_id": device_id, "kind": "reset"}
+    assert not await subscription.device_svc.intents.operations("alice")
