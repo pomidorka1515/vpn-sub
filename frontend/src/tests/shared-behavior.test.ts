@@ -92,6 +92,23 @@ describe('dialogs', () => {
     dispose();
     expect(await third).toBe(false);
   });
+  it('restores the original password input type and autocomplete after a text prompt', async () => {
+    document.body.innerHTML =
+      '<dialog id="modalOverlay"><div id="modalTitle"></div><div id="modalMsg"></div><input id="modalInput" type="password" autocomplete="current-password"><button id="modalOk"></button><button id="modalCancel"></button></dialog>';
+    const { confirmDialog } = createDialogs(document, t);
+    const input = requiredInstance(document.getElementById('modalInput'), HTMLInputElement);
+    const name = confirmDialog('Name', '', { input: true, inputType: 'text', inputPlaceholder: 'Name' });
+    expect(input.type).toBe('text');
+    expect(input.autocomplete).toBe('off');
+    expect(input.getAttribute('aria-label')).toBe('Name');
+    required(document.getElementById('modalCancel')).click();
+    await name;
+    const password = confirmDialog('Password', '', { input: true });
+    expect(input.type).toBe('password');
+    expect(input.autocomplete).toBe('current-password');
+    required(document.getElementById('modalCancel')).click();
+    await password;
+  });
   it('opens confirmations as a modal after an existing modal and preserves it on dismissal', async () => {
     const { confirmDialog, click } = setup();
     const detail = document.createElement('dialog');

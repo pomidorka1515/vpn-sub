@@ -2,10 +2,7 @@ import { isRecord } from '../shared/json';
 
 export interface Stats {
   displayname: string;
-  link: string;
-  uuid: string;
   fingerprint: string;
-  token: string;
   online: boolean;
   enabled: boolean;
   wl_enabled: boolean;
@@ -45,10 +42,7 @@ export function parseStats(value: unknown): Stats | null {
     typeof b['wl_limit'] !== 'number' ||
     !Number.isFinite(b['wl_limit']) ||
     typeof value['displayname'] !== 'string' ||
-    typeof value['link'] !== 'string' ||
-    typeof value['uuid'] !== 'string' ||
     typeof value['fingerprint'] !== 'string' ||
-    typeof value['token'] !== 'string' ||
     typeof value['online'] !== 'boolean' ||
     typeof value['enabled'] !== 'boolean' ||
     typeof value['wl_enabled'] !== 'boolean' ||
@@ -58,10 +52,7 @@ export function parseStats(value: unknown): Stats | null {
     return null;
   return {
     displayname: value['displayname'],
-    link: value['link'],
-    uuid: value['uuid'],
     fingerprint: value['fingerprint'],
-    token: value['token'],
     online: value['online'],
     enabled: value['enabled'],
     wl_enabled: value['wl_enabled'],

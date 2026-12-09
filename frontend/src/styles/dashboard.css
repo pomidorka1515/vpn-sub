@@ -50,6 +50,32 @@
   display: flex;
   gap: 8px;
 }
+.sub-link-wrap[hidden] {
+  display: none;
+}
+.device-item {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.device-meta,
+.device-hint,
+#deviceCount,
+#securityStatus {
+  color: var(--text2);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#deviceCreate,
+#deviceLinkWrap {
+  margin-top: 14px;
+}
 .sub-link-wrap .btn-copy {
   flex-shrink: 0;
 }

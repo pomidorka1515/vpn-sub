@@ -15,6 +15,7 @@ import { getBwColor } from './data';
 import type { Stats } from './data';
 import { createDashboardService } from './service';
 import { startDashboardUpdates } from './updates';
+import { createDevices } from './devices';
 
 export function initDashboard(doc: Document = document, win: Window = window): () => void {
   const document = doc;
@@ -124,7 +125,6 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   }
 
   function acceptStats(stats: Stats) {
-    if (currentStats && currentStats.link !== stats.link) hideQrCode();
     currentStats = stats;
     renderStats(stats);
   }
@@ -151,8 +151,6 @@ export function initDashboard(doc: Document = document, win: Window = window): (
     } else {
       banner.classList.remove('show');
     }
-
-    el('subLink').textContent = s.link ? s.link + '&lang=' + i18n.language : '—';
 
     const expEl = el('statExpiry');
     expEl.textContent = fmtTime(s.time, t);
@@ -197,9 +195,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
       el('bwWlText').textContent = t('bandwidth_unlimited');
     }
 
-    el('infoUuid').textContent = s.uuid || '—';
     el('infoFp').textContent = s.fingerprint || '—';
-    el('infoToken').textContent = s.token || '—';
 
     if (!dirtySettings.name) input('setName').value = s.displayname || '';
     if (!dirtySettings.fp) input('setFp').value = s.fingerprint || '';
@@ -359,17 +355,6 @@ export function initDashboard(doc: Document = document, win: Window = window): (
 
   const confirmOpts = () => ({ okText: t('confirm_yes'), cancelText: t('confirm_cancel') });
 
-  async function doReset() {
-    if (!(await confirmDialog(t('confirm_reset'), t('confirm_title_reset'), confirmOpts()))) return;
-    await withBusy(button('btnReset'), async () => {
-      const res = await api('POST', '/reset');
-      if (disposed || !res) return;
-      if (res.success) {
-        win.location.href = authPage;
-      } else toast(res.msg || t('error'), 'error');
-    });
-  }
-
   async function doDelete() {
     if (!(await confirmDialog(t('confirm_delete'), t('confirm_title_delete'), confirmOpts()))) return;
     if (!(await confirmDialog(t('confirm_delete2'), t('confirm_title_final'), confirmOpts()))) return;
@@ -425,14 +410,24 @@ export function initDashboard(doc: Document = document, win: Window = window): (
     const link = el('subLink').textContent;
     if (!link || link === '—') return;
 
-    let url = apiBase + '/qr?lang=' + i18n.language;
+    const device = devices.selected();
+    if (!device) return;
+    let url = apiBase + '/devices/qr?device=' + encodeURIComponent(device) + '&lang=' + i18n.language;
     if (qrMode === 'happ') url += '&happ=1';
 
     const gen = ++qrGen;
+    qrRequest?.abort();
+    const request = new AbortController();
+    qrRequest = request;
     await withBusy(button('btnQr'), async () => {
       let objectUrl: string | undefined;
       try {
-        const res = await win.fetch(url, { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+        const res = await win.fetch(url, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: request.signal,
+        });
         if (isDisposed() || gen !== qrGen) return;
         if (!res.ok) throw new Error(t('qr_failed'));
         const blob = await res.blob();
@@ -451,6 +446,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
             canvas.width = img.width;
             canvas.height = img.height;
             ctx?.drawImage(img, 0, 0);
+            qrDrawn = true;
             el('qrSection').style.display = 'block';
             resolve();
           };
@@ -462,6 +458,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
       } catch {
         if (!disposed && gen === qrGen) toast(t('qr_failed'), 'error');
       } finally {
+        if (qrRequest === request) qrRequest = undefined;
         if (objectUrl) {
           URL.revokeObjectURL(objectUrl);
           qrUrls.delete(objectUrl);
@@ -472,19 +469,39 @@ export function initDashboard(doc: Document = document, win: Window = window): (
 
   function hideQrCode() {
     ++qrGen;
+    qrRequest?.abort();
+    qrRequest = undefined;
     el('qrSection').style.display = 'none';
-    const canvas = getCanvas('qrCanvas');
-    canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+    if (qrDrawn) {
+      const canvas = getCanvas('qrCanvas');
+      canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+      qrDrawn = false;
+    }
   }
 
   let qrMode: 'link' | 'happ' = 'link';
   let qrGen = 0;
+  let qrDrawn = false;
+  let qrRequest: AbortController | undefined;
   function setQrMode(mode: 'link' | 'happ') {
     qrMode = mode;
     el('qrBtnLink').classList.toggle('active', mode === 'link');
     el('qrBtnHapp').classList.toggle('active', mode === 'happ');
     void showQrCode();
   }
+
+  const devices = createDevices({
+    doc,
+    api,
+    t,
+    toast,
+    confirmDialog,
+    hideQrCode,
+    language: () => i18n.language,
+    disposed: isDisposed,
+    schedule,
+    cancel: cancelTimer,
+  });
 
   let closeProfiles: (() => void) | undefined;
   async function showProfiles() {
@@ -546,6 +563,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   const abort = new AbortController();
   const stopLanguage = i18n.onChange(() => {
     if (currentStats) renderStats(currentStats);
+    devices.render();
     if (el('qrSection').style.display === 'block' || button('btnQr').disabled) void showQrCode();
     if (closeProfiles) void showProfiles();
   });
@@ -567,6 +585,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   });
   listen('btnRefresh', () => {
     void loadStats();
+    void devices.refresh();
   });
   listen('btnLogout', () => {
     void doLogout();
@@ -581,7 +600,10 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   listen('qrBtnHapp', () => {
     setQrMode('happ');
   });
-  listen('qrClose', hideQrCode);
+  listen('qrClose', () => {
+    hideQrCode();
+    button('btnQr').focus();
+  });
   listen('btnHistory', () => {
     win.location.href = bootstrap.prefix + '/history';
   });
@@ -590,9 +612,6 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   });
   listen('btnSave', () => {
     void saveSettings();
-  });
-  listen('btnReset', () => {
-    void doReset();
   });
   listen('btnDelete', () => {
     void doDelete();
@@ -633,6 +652,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   i18n.initLang();
   void loadStats();
   void loadFingerprints();
+  void devices.refresh();
   const stopUpdates = startDashboardUpdates({
     url: apiBase + '/updates',
     request: win.fetch.bind(win),
@@ -650,6 +670,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
     disposed = true;
     stopUpdates();
     stopLanguage();
+    devices.dispose();
     abort.abort();
     ++qrGen;
     ++settingsValidationGen;

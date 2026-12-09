@@ -67,10 +67,7 @@ describe('history samples', () => {
 describe('dashboard stats', () => {
   const stats = {
     displayname: 'Alice',
-    link: '',
-    uuid: 'u',
     fingerprint: 'f',
-    token: 't',
     online: false,
     enabled: true,
     wl_enabled: false,

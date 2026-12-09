@@ -10,10 +10,7 @@ afterEach(() => {
 });
 const stats = {
   displayname: 'Alice',
-  link: 'https://example.test/sub?token=x',
-  uuid: 'uuid',
   fingerprint: 'chrome',
-  token: 'token',
   online: true,
   enabled: true,
   wl_enabled: true,
@@ -28,6 +25,10 @@ const stats = {
   },
 };
 const ok = (obj: unknown) => Response.json({ success: true, obj });
+const deviceList = {
+  limit: 1,
+  devices: [{ id: 'one', label: 'Phone', state: 'active', client: null, platform: 'Android', last_fetch_at: null }],
+};
 function setup() {
   let updates: ReadableStreamDefaultController<Uint8Array> | undefined;
   const html = readFileSync('src/templates/dashboard.html', 'utf8');
@@ -47,6 +48,10 @@ function setup() {
     const path = url instanceof Request ? url.url : url.toString();
     if (path.endsWith('/stats')) return Promise.resolve(ok(stats));
     if (path.endsWith('/fingerprints')) return Promise.resolve(ok(['chrome', 'firefox']));
+    if (path.endsWith('/devices')) return Promise.resolve(ok(deviceList));
+    if (path.endsWith('/security'))
+      return Promise.resolve(ok({ banned: false, ban_expires_at: null, reconciliation_pending: false }));
+    if (path.includes('/devices/link?')) return Promise.resolve(ok({ link: 'https://example.test/sub?token=x' }));
     if (path === '/sub/webapi/updates')
       return Promise.resolve(
         new Response(
@@ -71,6 +76,7 @@ function setup() {
   const loaded = () =>
     vi.waitFor(() => {
       expect(input('setName').value).toBe('Alice');
+      expect(document.querySelector('.device-item')).not.toBeNull();
     });
   const sendUpdate = (value: unknown) => {
     required(updates).enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
@@ -79,6 +85,214 @@ function setup() {
 }
 
 describe('dashboard page', () => {
+  it('masks credentials, enforces slot controls and resets the selected device without logout', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    const controls = document.querySelectorAll<HTMLButtonElement>('.device-actions button');
+    expect(required(controls[3]).disabled).toBe(true);
+    expect(requiredInstance(document.getElementById('deviceCreate'), HTMLButtonElement).disabled).toBe(true);
+    expect(required(document.getElementById('subLink')).textContent).toBe('—');
+    required(controls[0]).click();
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('subLink')).textContent).toContain('token=x');
+    });
+    required(controls[2]).click();
+    expect(required(document.getElementById('modalMsg')).textContent).toBe('device_reset_confirm');
+    click('modalOk');
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith(
+        '/sub/webapi/devices/reset',
+        expect.objectContaining({ body: '{"device":"one"}' }),
+      );
+    });
+    expect(required(document.getElementById('subLink')).textContent).toBe('—');
+    expect(document.getElementById('btnReset')).toBeNull();
+    expect(window.location.pathname).not.toBe('/sub/auth');
+  });
+  it('discards a delayed link after refresh', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    let resolve!: (response: Response) => void;
+    request.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    required(document.querySelector<HTMLButtonElement>('.device-actions button')).click();
+    click('btnRefresh');
+    resolve(ok({ link: 'https://example.test/sub?token=stale' }));
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('subLink')).textContent).toBe('—');
+    });
+    expect(required(document.getElementById('deviceLinkWrap')).hidden).toBe(true);
+  });
+  it('creates, renames and deletes explicit devices and reports a committed audit failure', async () => {
+    const { request, click, input, loaded } = setup();
+    await loaded();
+    const two = {
+      limit: 3,
+      devices: [...deviceList.devices, { ...deviceList.devices[0], id: 'two', label: '<Tablet>' }],
+    };
+    request.mockImplementation((url) => {
+      const path = url instanceof Request ? url.url : url.toString();
+      if (path.endsWith('/stats')) return Promise.resolve(ok(stats));
+      if (path.endsWith('/devices')) return Promise.resolve(ok(two));
+      if (path.endsWith('/security'))
+        return Promise.resolve(ok({ banned: true, ban_expires_at: null, reconciliation_pending: true }));
+      if (path.endsWith('/devices/rename'))
+        return Promise.resolve(
+          Response.json({ success: true, obj: { committed: true, audit_pending: true } }, { status: 202 }),
+        );
+      return Promise.resolve(ok(null));
+    });
+    click('btnRefresh');
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.device-item')).toHaveLength(2);
+    });
+    expect(required(document.getElementById('securityStatus')).textContent).toContain('security_banned');
+    expect(required(document.getElementById('securityStatus')).textContent).toContain('security_pending');
+    expect(document.querySelector('.device-item tablet')).toBeNull();
+    expect(required(document.getElementById('deviceList')).textContent).toContain('<Tablet>');
+    click('deviceCreate');
+    expect(input('modalInput').type).toBe('text');
+    input('modalInput').value = 'Laptop';
+    click('modalOk');
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith(
+        '/sub/webapi/devices/create',
+        expect.objectContaining({ body: '{"label":"Laptop"}' }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.device-item')).toHaveLength(2);
+    });
+    required(document.querySelectorAll<HTMLButtonElement>('.device-item')[1]?.querySelectorAll('button')[1]).click();
+    expect(input('modalInput').value).toBe('<Tablet>');
+    input('modalInput').value = 'Office';
+    click('modalOk');
+    await vi.waitFor(() => {
+      expect(required(document.querySelector('.toast')).textContent).toBe('device_audit_pending');
+    });
+    expect(request).toHaveBeenCalledWith(
+      '/sub/webapi/devices/rename',
+      expect.objectContaining({ body: '{"device":"two","label":"Office"}' }),
+    );
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.device-item')).toHaveLength(2);
+    });
+    required(document.querySelectorAll<HTMLButtonElement>('.device-item')[1]?.querySelectorAll('button')[3]).click();
+    expect(required(document.getElementById('modalMsg')).textContent).toBe('device_delete_confirm');
+    click('modalOk');
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith(
+        '/sub/webapi/devices/delete',
+        expect.objectContaining({ body: '{"device":"two"}' }),
+      );
+    });
+  });
+  it('uses the selected device for a no-store qr request', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    required(document.querySelector<HTMLButtonElement>('.device-actions button')).click();
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('subLink')).textContent).toContain('token=x');
+    });
+    request.mockImplementationOnce(() => new Promise(() => {}));
+    click('btnQr');
+    expect(request).toHaveBeenCalledWith(
+      '/sub/webapi/devices/qr?device=one&lang=en',
+      expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' }),
+    );
+    click('deviceHide');
+    expect(required(document.getElementById('deviceLinkWrap')).hidden).toBe(true);
+  });
+  it('renders, switches and clears a selected device qr code', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    const draw = vi.fn();
+    const clear = vi.fn();
+    Object.defineProperty(required(document.getElementById('qrCanvas')), 'getContext', {
+      configurable: true,
+      value: () => ({ drawImage: draw, clearRect: clear }),
+    });
+    const NativeURL = URL;
+    const revoke = vi.fn();
+    class TestURL extends NativeURL {
+      static override createObjectURL(): string {
+        return 'blob:qr';
+      }
+      static override revokeObjectURL(url: string): void {
+        revoke(url);
+      }
+    }
+    vi.stubGlobal('URL', TestURL);
+    vi.stubGlobal(
+      'Image',
+      class {
+        width = 200;
+        height = 200;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_value: string) {
+          queueMicrotask(() => {
+            this.onload?.();
+          });
+        }
+      },
+    );
+    required(document.querySelector<HTMLButtonElement>('.device-actions button')).click();
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('subLink')).textContent).toContain('token=x');
+    });
+    request.mockResolvedValueOnce(new Response(new Blob(['qr'], { type: 'image/png' })));
+    click('btnQr');
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('qrSection')).style.display).toBe('block');
+    });
+    expect(draw).toHaveBeenCalledOnce();
+    expect(revoke).toHaveBeenCalledWith('blob:qr');
+    request.mockResolvedValueOnce(new Response(new Blob(['qr'], { type: 'image/png' })));
+    click('qrBtnHapp');
+    await vi.waitFor(() => {
+      expect(draw).toHaveBeenCalledTimes(2);
+    });
+    expect(request).toHaveBeenCalledWith(
+      '/sub/webapi/devices/qr?device=one&lang=en&happ=1',
+      expect.objectContaining({ cache: 'no-store' }),
+    );
+    click('qrClose');
+    expect(clear).toHaveBeenCalledOnce();
+    expect(required(document.getElementById('qrSection')).style.display).toBe('none');
+    expect(document.activeElement).toBe(document.getElementById('btnQr'));
+  });
+  it('clears revealed credentials after one minute', async () => {
+    const { loaded } = setup();
+    await loaded();
+    vi.useFakeTimers();
+    required(document.querySelector<HTMLButtonElement>('.device-actions button')).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(required(document.getElementById('subLink')).textContent).toContain('token=x');
+    const hide = required(document.getElementById('deviceHide'));
+    expect(document.activeElement).toBe(hide);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(required(document.getElementById('subLink')).textContent).toBe('—');
+    expect(document.activeElement).toBe(document.querySelector('.device-actions button'));
+  });
+  it('reports an unavailable security status instead of treating it as unbanned', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    request.mockImplementation((url) => {
+      const path = url instanceof Request ? url.url : url.toString();
+      if (path.endsWith('/stats')) return Promise.resolve(ok(stats));
+      if (path.endsWith('/devices')) return Promise.resolve(ok(deviceList));
+      return Promise.resolve(Response.json({ success: false }, { status: 503 }));
+    });
+    click('btnRefresh');
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('securityStatus')).textContent).toBe('security_unknown');
+    });
+  });
   it('streams account changes every two seconds while preserving unsaved settings', async () => {
     vi.useFakeTimers();
     const { loaded, sendUpdate, input, request } = setup();
@@ -94,8 +308,8 @@ describe('dashboard page', () => {
     expect(input('setName').value).toBe('Remote');
     const fingerprint = requiredInstance(document.getElementById('setFp'), HTMLSelectElement);
     expect(fingerprint.value).toBe('firefox');
-    expect(required(document.getElementById('infoUuid')).textContent).toBe('new-id');
-    expect(required(document.getElementById('infoToken')).textContent).toBe('new-token');
+    expect(document.getElementById('infoUuid')).toBeNull();
+    expect(document.getElementById('infoToken')).toBeNull();
     input('setName').value = 'Draft';
     input('setName').dispatchEvent(new Event('input'));
     fingerprint.value = 'chrome';
@@ -120,9 +334,13 @@ describe('dashboard page', () => {
     expect(required(document.getElementById('bwMonthlyText')).textContent).toBe('1.50 gb_unit / 1 gb_unit');
     expect(required(document.getElementById('bwWlText')).textContent).toBe('∞');
     expect(required(document.getElementById('bwWlBar')).style.width).toBe('0%');
+    required(document.querySelector<HTMLButtonElement>('.device-actions button')).click();
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('subLink')).textContent).toContain('token=x');
+    });
     click('btnCopy');
     await vi.waitFor(() => {
-      expect(clipboard.writeText).toHaveBeenCalledWith(stats.link + '&lang=en');
+      expect(clipboard.writeText).toHaveBeenCalledWith('https://example.test/sub?token=x&lang=en');
     });
     expect(required(document.getElementById('btnCopy')).textContent).toBe('copied');
   });
@@ -131,11 +349,10 @@ describe('dashboard page', () => {
     await loaded();
     input('setName').value = 'unsaved';
     input('setName').dispatchEvent(new Event('input'));
-    const updatedLink = 'https://example.test/sub?token=updated';
-    request.mockResolvedValueOnce(ok({ ...stats, displayname: 'Updated', link: updatedLink }));
+    request.mockResolvedValueOnce(ok({ ...stats, displayname: 'Updated' }));
     click('btnRefresh');
     await vi.waitFor(() => {
-      expect(required(document.getElementById('subLink')).textContent).toBe(updatedLink + '&lang=en');
+      expect(requiredInstance(document.getElementById('btnRefresh'), HTMLButtonElement).disabled).toBe(false);
     });
     expect(input('setName').value).toBe('unsaved');
     request.mockResolvedValueOnce(ok({ ...stats, bandwidth: null }));
@@ -143,7 +360,7 @@ describe('dashboard page', () => {
     await vi.waitFor(() => {
       expect(required(document.querySelector('.toast')).textContent).toBe('invalid_response');
     });
-    expect(required(document.getElementById('subLink')).textContent).toBe(updatedLink + '&lang=en');
+    expect(required(document.getElementById('subLink')).textContent).toBe('—');
   });
   it('requires the current password for credential changes and sends it without trimming', async () => {
     const { request, click, input, loaded } = setup();
@@ -173,7 +390,7 @@ describe('dashboard page', () => {
     expect(request).toHaveBeenCalledWith('/sub/webapi/bonus', expect.objectContaining({ body: '{"code":"GIFT"}' }));
     expect(input('bonusInput').value).toBe('');
     await vi.waitFor(() => {
-      expect(request).toHaveBeenCalledTimes(5);
+      expect(request).toHaveBeenCalledTimes(7);
     });
   });
   it('escapes profile names and descriptions and discards responses after closing', async () => {
@@ -327,7 +544,7 @@ describe('dashboard page', () => {
     await loaded();
     input('bonusInput').value = '   ';
     click('btnApply');
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(5);
     input('bonusInput').value = ' bad ';
     request.mockResolvedValueOnce(Response.json({ success: false, msg: 'invalid code' }, { status: 400 }));
     input('bonusInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
@@ -336,7 +553,7 @@ describe('dashboard page', () => {
     });
     expect(required(document.getElementById('bonusMsg')).className).toBe('bonus-msg err');
     expect(input('bonusInput').value).toBe(' bad ');
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(6);
   });
   it('debounces username validation and ignores a stale result', async () => {
     const { request, input, loaded } = setup();

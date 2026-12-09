@@ -33,11 +33,19 @@
   </div>
 
   <div class="card">
-    <div class="card-title" data-t="subscription"></div>
-    <div class="sub-link-wrap">
+    <div class="card-title" data-t="devices_title"></div>
+    <p id="securityStatus" role="status"></p>
+    <p id="deviceCount" role="status"></p>
+    <p class="device-hint" data-t="device_explanation"></p>
+    <p class="device-hint" data-t="device_rules"></p>
+    <div id="deviceList" aria-live="polite"></div>
+    <button class="btn-copy" id="deviceCreate" data-t="device_add" disabled></button>
+    <p id="deviceLinkLabel"></p>
+    <div class="sub-link-wrap" id="deviceLinkWrap" hidden>
       <div class="sub-link-box" id="subLink">—</div>
       <button class="btn-copy" id="btnCopy" data-t="copy"></button>
       <button class="btn-copy" id="btnQr" data-t="qr"></button>
+      <button class="btn-copy" id="deviceHide" data-t="device_hide"></button>
     </div>
     <div class="qr-section" id="qrSection" style="display: none;">
       <div style="display:flex; flex-direction:column; align-items:center; gap:12px; width:100%">
@@ -47,7 +55,7 @@
         </div>
         <div class="qr-container">
           <canvas id="qrCanvas" width="200" height="200"></canvas>
-          <button class="btn-close" id="qrClose">×</button>
+          <button class="btn-close" id="qrClose" data-t-aria="close">×</button>
         </div>
       </div>
     </div>
@@ -133,16 +141,13 @@
   <div class="card">
     <div class="card-title" data-t="account"></div>
     <div class="info-grid">
-      <div class="info-row"><span class="info-label" data-t="uuid"></span><span class="info-value" id="infoUuid">—</span></div>
       <div class="info-row"><span class="info-label" data-t="fingerprint"></span><span class="info-value" id="infoFp">—</span></div>
-      <div class="info-row"><span class="info-label" data-t="token"></span><span class="info-value" id="infoToken">—</span></div>
     </div>
   </div>
 
   <div class="card danger-zone">
     <div class="card-title" style="color:var(--red)" data-t="danger_zone"></div>
     <div class="danger-actions">
-      <button class="btn-danger" id="btnReset" data-t="reset_uuid"></button>
       <button class="btn-danger" id="btnDelete" data-t="delete_account"></button>
     </div>
   </div>

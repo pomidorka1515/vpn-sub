@@ -6,10 +6,7 @@ describe('dashboard service', () => {
   it('loads stats from the backend success envelope', async () => {
     const stats: Stats = {
       displayname: 'Test',
-      link: 'https://example.test/sub?token=test',
-      uuid: 'uuid',
       fingerprint: 'chrome',
-      token: 'test',
       online: false,
       enabled: true,
       wl_enabled: false,

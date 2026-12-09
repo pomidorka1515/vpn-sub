@@ -4,12 +4,17 @@ import type { Translate } from './formatting';
 export interface DialogOptions {
   input?: boolean;
   inputPlaceholder?: string;
+  inputType?: 'text' | 'password';
+  inputValue?: string;
   okText?: string;
   cancelText?: string;
 }
 
 export function createDialogs(doc: Document, translate: Translate) {
   let dismissActive: (() => void) | undefined;
+  const initialInput = doc.getElementById('modalInput');
+  const defaultInputType = initialInput instanceof HTMLInputElement ? initialInput.type : 'text';
+  const defaultAutocomplete = initialInput instanceof HTMLInputElement ? initialInput.autocomplete : '';
   function confirmDialog(message: string, title = '', options: DialogOptions = {}): Promise<boolean | string | null> {
     dismissActive?.();
     const candidateOverlay = requiredElement(doc, 'modalOverlay');
@@ -25,9 +30,14 @@ export function createDialogs(doc: Document, translate: Translate) {
     ok.textContent = options.okText || translate('ok');
     cancel.textContent = options.cancelText || translate('cancel');
     if (input) {
-      input.value = '';
+      input.type = options.inputType || defaultInputType;
+      input.autocomplete = options.inputType === 'text' ? 'off' : defaultAutocomplete;
+      input.value = options.inputValue || '';
       input.style.display = options.input ? 'block' : 'none';
-      if (options.input) input.placeholder = options.inputPlaceholder || '';
+      if (options.input) {
+        input.placeholder = options.inputPlaceholder || '';
+        input.setAttribute('aria-label', options.inputPlaceholder || message);
+      }
     }
     return new Promise((resolve) => {
       function close(value: boolean | string | null): void {
