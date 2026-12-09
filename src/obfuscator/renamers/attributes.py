@@ -281,7 +281,8 @@ def plan_attributes(
                 if not receivers and not flow.unrelated(node.value, family):
                     raise ValueError(f"Unresolved receiver for allowlisted attribute {flow.describe(node)}")
                 if receivers & family:
-                    if not receivers <= family or flow.value(node.value).unknown:
+                    value = flow.value(node.value)
+                    if not receivers <= family or value.unknown or value.containers:
                         raise ValueError(f"Ambiguous polymorphic attribute {ast.unparse(node)!r}")
                     references.append(node)
             if isinstance(node, ast.Attribute) and node.attr in reflective:

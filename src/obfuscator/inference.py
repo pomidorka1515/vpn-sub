@@ -168,6 +168,12 @@ def operation_hint(
     if path is None or not path.startswith("builtins."):
         return None
     name = path.removeprefix("builtins.")
+    if name == "dict.fromkeys" and len(arguments) in {1, 2} and not call.keywords and not any(
+        isinstance(argument, ast.Starred) for argument in arguments
+    ):
+        key = iterate(infer(arguments[0]))
+        value = infer(arguments[1]) if len(arguments) == 2 else TypeHint(("types.NoneType",))
+        return TypeHint(origin="mapping", arguments=(key, value))
     if name == "zip" and not any(isinstance(argument, ast.Starred) for argument in arguments):
         row = TypeHint(
             origin="tuple",

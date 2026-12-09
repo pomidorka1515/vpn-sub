@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Callable, Sequence
 from functools import lru_cache, partial
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
+from python_minifier.ast_annotation import add_parent
+from python_minifier.rename.bind_names import bind_names
+from python_minifier.rename.mapper import add_namespace
+from python_minifier.rename.resolve_names import resolve_names
 from sqlglot import exp
 from sqlglot.dialects.sqlite import SQLite
 from sqlglot.errors import ErrorLevel, ParseError, TokenError
 from sqlglot.parsers.sqlite import SQLiteParser
 
+from .analysis import Binding
 from .parallel import ordered_map
 
 if TYPE_CHECKING:
@@ -273,24 +279,135 @@ def minify_sql(source: str, *, preserve_edges: bool = False) -> str:
     return result if len(result) < len(source) else source
 
 
-class SQLMinifier(ast.NodeTransformer):
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> ast.JoinedStr:
-        # An f-string's literal pieces are not independent SQL statements.
-        return node
+def _text_sensitive_literals(tree: ast.Module, nodes: list[ast.AST]) -> set[ast.Constant]:
+    """Follow lexical assignments backwards from operations that inspect text.
 
-    def visit_Constant(self, node: ast.Constant) -> ast.Constant:
-        if isinstance(node.value, str):
-            # Literals can be concatenated indirectly (query += fragment).
-            # Retain one original boundary separator to keep that safe.
-            node.value = minify_sql(node.value, preserve_edges=True)
-        return node
+    SQL-equivalent whitespace is not equivalent to Python string content. Keep
+    literals used by string methods, comparisons or indexing, including through
+    aliases and containers, without disabling minification of unrelated queries.
+    """
+    for operation in (add_parent, add_namespace, bind_names, resolve_names):
+        cast(Callable[[ast.Module], None], operation)(tree)
+    bindings: dict[ast.AST, Binding] = {}
+    for node in nodes:
+        for bound in cast(Sequence[Binding], node.__dict__.get("bindings", ())):
+            bindings.update((reference, bound) for reference in bound.references)
+    definitions: dict[Binding, list[ast.AST]] = {}
+    attribute_definitions: dict[str, list[ast.AST]] = {}
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign)) and node.value is not None:
+            targets, value = [node.target], node.value
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            targets, value = [node.target], node.iter
+        else:
+            continue
+        for target in targets:
+            for name in ast.walk(target):
+                if isinstance(name, ast.Name) and (binding := bindings.get(name)) is not None:
+                    definitions.setdefault(binding, []).append(value)
+                elif isinstance(name, ast.Attribute) and isinstance(name.ctx, ast.Store):
+                    attribute_definitions.setdefault(name.attr, []).append(value)
+    functions: dict[Binding, ast.FunctionDef | ast.AsyncFunctionDef] = {
+        binding: node
+        for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if (binding := bindings.get(node)) is not None
+    }
+    resolved: dict[Binding, frozenset[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+
+    def callees(binding: Binding) -> frozenset[ast.FunctionDef | ast.AsyncFunctionDef]:
+        if binding not in resolved:
+            found: set[ast.FunctionDef | ast.AsyncFunctionDef] = set()
+            seen: set[Binding] = set()
+            todo = [binding]
+            while todo:
+                current = todo.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                if current in functions:
+                    found.add(functions[current])
+                todo.extend(
+                    target for value in definitions.get(current, ())
+                    if isinstance(value, ast.Name) and (target := bindings.get(value)) is not None
+                )
+            resolved[binding] = frozenset(found)
+        return resolved[binding]
+
+    for node in nodes:
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        binding = bindings.get(node.func)
+        if binding is None:
+            continue
+        for function in callees(binding):
+            positional = [*function.args.posonlyargs, *function.args.args]
+            arguments = [*positional, *function.args.kwonlyargs]
+            if function.args.vararg is not None:
+                arguments.append(function.args.vararg)
+            if function.args.kwarg is not None:
+                arguments.append(function.args.kwarg)
+            supplied: dict[ast.arg, list[ast.AST]] = {argument: [] for argument in arguments}
+            if any(isinstance(argument, ast.Starred) for argument in node.args):
+                for argument in arguments:
+                    supplied[argument].extend(node.args)
+            else:
+                for argument, value in zip(positional, node.args, strict=False):
+                    supplied[argument].append(value)
+                if function.args.vararg is not None:
+                    supplied[function.args.vararg].extend(node.args[len(positional):])
+            allowed = {argument.arg: argument for argument in [*function.args.args, *function.args.kwonlyargs]}
+            for keyword in node.keywords:
+                if keyword.arg is None:
+                    for argument in arguments:
+                        supplied[argument].append(keyword.value)
+                elif keyword.arg in allowed:
+                    supplied[allowed[keyword.arg]].append(keyword.value)
+                elif function.args.kwarg is not None:
+                    supplied[function.args.kwarg].append(keyword.value)
+            defaults = zip(positional[len(positional) - len(function.args.defaults):], function.args.defaults, strict=True)
+            for argument, default in defaults:
+                supplied[argument].append(default)
+            for argument, kw_default in zip(function.args.kwonlyargs, function.args.kw_defaults, strict=True):
+                if kw_default is not None:
+                    supplied[argument].append(kw_default)
+            for argument, values in supplied.items():
+                parameter = bindings.get(argument)
+                if parameter is not None:
+                    definitions.setdefault(parameter, []).extend(values)
+    pending: list[ast.AST] = []
+    string_methods = frozenset(dir(str))
+    for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in string_methods:
+            pending.extend((node.func.value, *node.args, *(keyword.value for keyword in node.keywords)))
+        elif isinstance(node, ast.Compare):
+            pending.extend((node.left, *node.comparators))
+        elif isinstance(node, ast.Subscript):
+            pending.extend((node.value, node.slice))
+    visited: set[ast.AST] = set()
+    protected: set[ast.Constant] = set()
+    while pending:
+        node = pending.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            protected.add(node)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            binding = bindings.get(node)
+            if binding is not None:
+                pending.extend(definitions.get(binding, ()))
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            pending.extend(attribute_definitions.get(node.attr, ()))
+        pending.extend(ast.iter_child_nodes(node))
+    return protected
 
 
 def minify_sql_literals(tree: ast.Module, *, executor: ProcessPoolExecutor | None = None) -> None:
     """Minify complete SQL literals without executing application queries."""
-    if executor is None:
-        SQLMinifier().visit(tree)
-        return
+    nodes = list(ast.walk(tree))
+    protected = _text_sensitive_literals(tree, nodes)
     # Only strings cross process boundaries; keep the linked AST and its shared
     # node identities in the parent. Do not descend into f-string fragments.
     literals: list[tuple[ast.Constant, str]] = []
@@ -299,7 +416,7 @@ def minify_sql_literals(tree: ast.Module, *, executor: ProcessPoolExecutor | Non
         node = pending.pop()
         if isinstance(node, ast.JoinedStr):
             continue
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node not in protected:
             literals.append((node, node.value))
         pending.extend(ast.iter_child_nodes(node))
     values = list(dict.fromkeys(value for _, value in literals))
@@ -307,12 +424,8 @@ def minify_sql_literals(tree: ast.Module, *, executor: ProcessPoolExecutor | Non
         value for value in values
         if _REMOVABLE.search(value) is not None and _starts_with_statement(value)
     ]
-    replacements = dict(
-        zip(
-            candidates,
-            ordered_map(executor, partial(minify_sql, preserve_edges=True), candidates, chunksize=32),
-            strict=True,
-        )
-    )
+    replacements = dict(zip(candidates, ordered_map(
+        executor, partial(minify_sql, preserve_edges=True), candidates, chunksize=32
+    ), strict=True))
     for node, value in literals:
         node.value = replacements.get(value, value)

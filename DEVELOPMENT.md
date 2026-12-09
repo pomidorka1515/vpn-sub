@@ -364,7 +364,10 @@ Complete, parser-supported SQLite statements in string literals are minified:
 comments and optional whitespace are removed, while quoted contents, bind
 parameters, required token separators, and one original leading/trailing separator
 are retained. Non-SQL strings, incomplete/unsupported SQL, and dynamic f-string
-pieces are left unchanged. Queries are never executed during minification.
+pieces are left unchanged. SQL literals whose original text is inspected by string
+methods, comparisons, or indexing are preserved through lexical assignments,
+visible function calls, fields, and containers. Queries are never executed during
+minification.
 The build-only `src/obfuscator/` package and `src/tests/` are always excluded
 from the flattened output. The package exposes `main()` and `obfuscate()`;
 its CLI, pipeline, cleanup, linker, analysis, and renamers live in separate modules.
@@ -526,6 +529,11 @@ shapes. Unknown expansions and invalid bindings cannot prove a receiver type.
 Method lookup on a bounded type parameter follows its complete internal class family,
 including concrete consumers of folded mixins. Unresolved bounds and competing
 method implementations remain errors.
+Receiver flow tracks nested builtin containers produced by `json.loads` with its
+default decoder, including later stores, and follows concatenations of list literals
+and comprehensions. Dictionary comprehensions, builtin `dict.fromkeys` and
+container copies retain key/value flow. Decoder options are not assumed safe: custom hooks can return
+arbitrary objects, and mixed application/container receivers remain ambiguous.
 Visible custom containers use annotated `__iter__`/`__next__`, async iteration,
 and `__getitem__` protocols; generic arguments are projected through visible
 parameterized base classes rather than adding each container to a name table.

@@ -21,6 +21,174 @@ from tests.support.obfuscator import allowlisted
 __all__: list[str] = []
 
 
+def test_dict_comprehension_field_is_a_mapping_receiver() -> None:
+    source = """
+class Other:
+    def clear(self): return 42
+class Cache:
+    def __init__(self): self.values = {}
+    def refresh(self, items):
+        self.values.clear()
+        self.values = {item: item for item in items}
+cache = Cache()
+cache.refresh(["a"])
+cache.refresh(["b"])
+__result__ = cache.values, Other().clear()
+"""
+    result, _ = allowlisted(source, ["f:Other:clear"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == ({"b": "b"}, 42)
+
+
+def test_dict_comprehension_tracks_keys_and_values() -> None:
+    source = """
+class Record:
+    def __init__(self, value): self.value = value
+items = [Record(1), Record(2)]
+by_index = {index: item for index, item in enumerate(items)}
+by_record = {item: item.value for item in items}
+__result__ = by_index[0].value, [item.value for item in by_record]
+"""
+    result, _ = allowlisted(source, ["attr:Record:value"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == (1, [1, 2])
+
+
+def test_builtin_fromkeys_and_copy_track_mapping_receivers() -> None:
+    source = """
+class Other:
+    def copy(self): return 42
+class Counters:
+    def __init__(self): self.values = dict.fromkeys(("a", "b"), 0)
+    def snapshot(self): return self.values.copy()
+__result__ = Counters().snapshot(), Other().copy()
+"""
+    result, _ = allowlisted(source, ["f:Other:copy"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == ({"a": 0, "b": 0}, 42)
+
+
+def test_fromkeys_preserves_receivers_in_values_and_copies() -> None:
+    source = """
+class Other:
+    def copy(self): return 42
+values = dict.fromkeys(("a",), Other())
+__result__ = values.copy()["a"].copy()
+"""
+    result, _ = allowlisted(source, ["f:Other:copy"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == 42
+
+
+def test_shadowed_fromkeys_does_not_infer_builtin_mapping() -> None:
+    source = """
+class Other:
+    def copy(self): return 42
+class Custom:
+    @staticmethod
+    def fromkeys(keys): return Other()
+dict = Custom
+__result__ = dict.fromkeys(("a",)).copy()
+"""
+    result, _ = allowlisted(source, ["f:Other:copy"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == 42
+
+
+def test_default_json_decoder_tracks_nested_builtin_containers() -> None:
+    source = """
+from json import loads as decode
+class Log:
+    def append(self, value): return value + 1
+data = decode('{"groups": {"a": [1]}}')
+records = data["groups"].setdefault("a", [])
+records.append(2)
+data.setdefault("other", []).append(3)
+__result__ = records, data["other"], Log().append(4)
+"""
+    result, _ = allowlisted(source, ["f:Log:append"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == ([1, 2], [3], 5)
+
+
+def test_json_decoder_hooks_remain_unknown() -> None:
+    source = """
+import json
+class Log:
+    def append(self, value): return value
+value = json.loads('{}', object_hook=lambda obj: Log())
+__result__ = value.append(1)
+"""
+    with pytest.raises(ValueError, match="Unresolved receiver"):
+        allowlisted(source, ["f:Log:append"])
+
+
+def test_json_mapping_updates_preserve_nested_container_receivers() -> None:
+    source = """
+import json
+from typing import cast
+class Log:
+    def append(self, value): return value + 1
+def update(raw: str, key: str):
+    data = json.loads(raw)
+    groups = cast(dict[str, list[list[int]]], data["groups"])
+    groups[key] = [row for row in groups.get(key, []) if row]
+    groups[key].append([int("1")])
+    data["times"] = [row for row in data.get("times", []) if row] + [[2]]
+    return data
+__result__ = update('{"groups": {"a": []}}', "a"), Log().append(4)
+"""
+    result, _ = allowlisted(source, ["f:Log:append"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == ({"groups": {"a": [[1]]}, "times": [[2]]}, 5)
+
+
+def test_decoded_containers_track_inserted_application_receivers() -> None:
+    source = """
+import json
+class Log:
+    def append(self, value): return value
+values = json.loads('[]')
+values.append(Log())
+__result__ = values[0].append(1)
+"""
+    with pytest.raises(ValueError, match=r"Unresolved receiver|Ambiguous"):
+        allowlisted(source, ["f:Log:append"])
+
+
+def test_decoded_mapping_tracks_inserted_application_receivers() -> None:
+    source = """
+import json
+class Log:
+    def append(self, value): return value
+values = json.loads('{}')
+values["item"] = Log()
+__result__ = values["item"].append(1)
+"""
+    with pytest.raises(ValueError, match=r"Unresolved receiver|Ambiguous"):
+        allowlisted(source, ["f:Log:append"])
+
+
+def test_unsupported_decoded_container_mutation_remains_unknown() -> None:
+    source = """
+import json
+class Log:
+    def append(self, value): return value
+values = json.loads('{}')
+values.update({"item": Log()})
+__result__ = values["item"].append(1)
+"""
+    with pytest.raises(ValueError, match="Unresolved receiver"):
+        allowlisted(source, ["f:Log:append"])
+
+
 def test_receiver_diagnostics_preserve_source_lines_after_relocation() -> None:
     tree = flatten({"example": ast.parse("def read(value):\n    return value.row\n")})
     ast.increment_lineno(tree, 1000)

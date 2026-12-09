@@ -1079,6 +1079,7 @@ class AllowlistRenamer(ArgumentRenamer):
             if isinstance(node, ast.Attribute) and node.attr in member_names:
                 targets = self.attribute_bindings(node)
                 flow_owners: set[ast.ClassDef] | None = None
+                flow_containers = False
                 if not targets and self.super_bindings(node) is None:
                     # Protocols are stripped from the staging tree. Recover
                     # concrete receivers from visible callers instead of
@@ -1086,6 +1087,7 @@ class AllowlistRenamer(ArgumentRenamer):
                     flow = self.attribute_flow
                     receiver = flow.value(node.value)
                     flow_owners = set(receiver.owners)
+                    flow_containers = bool(receiver.containers)
                     if not flow_owners:
                         # Tracked containers are not unresolved application
                         # instances, regardless of their contained values.
@@ -1115,7 +1117,7 @@ class AllowlistRenamer(ArgumentRenamer):
                     affected_owners: set[ast.ClassDef] = (
                         self.parameter_bound_receivers(node.value) or set(self.receiver(node.value)[0])
                     ) if flow_owners is None else flow_owners
-                    if len(targets) != 1 or any(
+                    if flow_containers or len(targets) != 1 or any(
                         self.member(owner, node.attr) is None
                         and any((id(base), node.attr) in self.instance_assignments for base in self.mro(owner))
                         for owner in affected_owners

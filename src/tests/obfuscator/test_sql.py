@@ -195,6 +195,68 @@ raw = b"SELECT 1 + 2"
     assert namespace["raw"] == b"SELECT 1 + 2"
 
 
+def test_text_operations_preserve_sql_literals_through_aliases_and_containers() -> None:
+    source = """
+schema = "CREATE TABLE users (id INTEGER)"
+alias = schema
+other = (alias,)
+renamed = other[0].replace("CREATE TABLE users (", "CREATE TABLE users_new (", 1)
+comparison = alias == "CREATE TABLE users (id INTEGER)"
+separate = "SELECT 1 + 2"
+__result__ = renamed, comparison, separate
+"""
+    for output in (obfuscate(source, "fixture.py"), obfuscate_modules({Path("main.py"): source}, [], jobs=1).source):
+        namespace: dict[str, Any] = {}
+        exec(compile(output, "fixture.py", "exec"), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+        assert namespace["__result__"] == ("CREATE TABLE users_new (id INTEGER)", True, "SELECT 1+2")
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute(namespace["__result__"][0])
+            assert connection.execute("SELECT name FROM sqlite_master").fetchall() == [("users_new",)]
+
+
+def test_text_sensitive_sql_uses_lexical_bindings() -> None:
+    tree = ast.parse("""
+def inspect():
+    query = "SELECT 1 + 2"
+    return query.startswith("SELECT ")
+def unrelated():
+    query = "SELECT 3 + 4"
+    return query
+""")
+    minify_sql_literals(tree)
+    namespace: dict[str, Any] = {}
+    exec(compile(tree, "fixture.py", "exec"), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["inspect"]() is True
+    assert namespace["unrelated"]() == "SELECT 3+4"
+
+
+def test_text_operations_follow_visible_function_arguments_and_aliases() -> None:
+    source = """
+def rewrite(query, *, old="CREATE TABLE old ("):
+    return query.replace(old, "CREATE TABLE new (", 1)
+alias = rewrite
+schema = "CREATE TABLE old (id INTEGER)"
+__result__ = alias(schema)
+"""
+    output = obfuscate_modules({Path("main.py"): source}, [], jobs=1).source
+    namespace: dict[str, Any] = {}
+    exec(compile(output, "fixture.py", "exec"), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == "CREATE TABLE new (id INTEGER)"
+
+
+def test_text_operations_follow_instance_fields() -> None:
+    source = """
+class Schema:
+    def __init__(self): self.statement = "CREATE TABLE old (id INTEGER)"
+    def renamed(self): return self.statement.replace("CREATE TABLE old (", "CREATE TABLE new (", 1)
+__result__ = Schema().renamed()
+"""
+    output = obfuscate_modules({Path("main.py"): source}, [], jobs=1).source
+    namespace: dict[str, Any] = {}
+    exec(compile(output, "fixture.py", "exec"), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == "CREATE TABLE new (id INTEGER)"
+
+
 def test_single_module_and_linked_release_pipelines() -> None:
     source = '__result__ = "SELECT a, b FROM t WHERE id = ?"\n'
     for output in (

@@ -69,6 +69,8 @@ compact = "SELECT(123)"
 dynamic = f"SELECT 1 + 2 {query}"
 raw = b"SELECT 1 + 2"
 other = "not SQL"
+schema = "CREATE TABLE old (id INTEGER)"
+renamed = schema.replace("CREATE TABLE old (", "CREATE TABLE new (")
 """
     serial = ast.parse(source)
     parallel = ast.parse(source)
@@ -82,6 +84,9 @@ other = "not SQL"
     ) as pool:
         minify_sql_literals(parallel, executor=pool)
     assert ast.dump(parallel) == ast.dump(serial)
+    namespace: dict[str, Any] = {}
+    exec(compile(parallel, "fixture.py", "exec"), namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["renamed"] == "CREATE TABLE new (id INTEGER)"
 
 
 @pytest.mark.parametrize(("modules", "jobs"), [(2, 1), (1, 20)])
