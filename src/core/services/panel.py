@@ -313,8 +313,10 @@ class PanelService(BaseService):
                 if not (
                     isinstance(traffic_email, str)
                     and isinstance(traffic_uuid, str)
-                    and isinstance(up, int)
-                    and isinstance(down, int)
+                    and type(up) is int
+                    and type(down) is int
+                    and 0 <= up <= 2**63 - 1
+                    and 0 <= down <= 2**63 - 1 - up
                 ):
                     raise ValueError("invalid traffic fields") from None
                 # 3x-ui can return blank identities in the bulk client list even

@@ -15,6 +15,8 @@ from .device_migration import (
 )
 from .users import USAGE_MAIN_RECOVERY, USAGE_SWEEP_PREDICATE, USAGE_WHITELIST_RECOVERY
 
+__all__: list[str] = ["CURRENT_SCHEMA_STATEMENTS", "SchemaMixin"]
+
 USAGE_BASELINES_SCHEMA = (
     """CREATE TABLE usage_baselines (
         kind TEXT NOT NULL CHECK (kind IN ('main', 'whitelist', 'main_reset', 'whitelist_reset')),
@@ -150,6 +152,12 @@ DEVICE_USAGE_CACHE_SCHEMA = (
 
 # The old statements remain available for upgrading earlier versions. A fresh
 # database follows the same transactional v10 -> v11 path as an existing one.
+DEVICE_USAGE_STATE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS usage_dirty_device_state
+    AFTER UPDATE OF state ON devices WHEN OLD.state != NEW.state BEGIN
+    INSERT INTO usage_dirty SELECT username FROM users WHERE account_id = NEW.account_id
+    ON CONFLICT DO NOTHING;
+    END"""
+
 CURRENT_SCHEMA_STATEMENTS = (
     USER_SCHEMA,
     *(
@@ -166,6 +174,7 @@ CURRENT_SCHEMA_STATEMENTS = (
     "CREATE TABLE usage_dirty (username TEXT PRIMARY KEY) WITHOUT ROWID",
     *DEVICE_BASELINES_SCHEMA,
     *DEVICE_USAGE_CACHE_SCHEMA,
+    DEVICE_USAGE_STATE_TRIGGER,
 )
 
 
@@ -342,6 +351,7 @@ class SchemaMixin(ConnectionMixin):
                 for statement in DEVICE_USAGE_CACHE_SCHEMA:
                     await conn.execute(statement)
             # Additive query acceleration, also installed for restored databases.
+            await conn.execute(DEVICE_USAGE_STATE_TRIGGER)
             await conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_users_usage_sweep ON users(username) WHERE "
                 + USAGE_SWEEP_PREDICATE

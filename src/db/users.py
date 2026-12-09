@@ -85,7 +85,7 @@ class UsersMixin(ConnectionMixin):
     async def list_sweep_users(self, *, active: bool = False) -> list[SweepUser]:
         async with self.connection() as conn:
             query = (
-                "SELECT username, uuid, enabled, enabled_time, enabled_wl, admin_disabled, "
+                "SELECT username, account_id, enabled, enabled_time, enabled_wl, admin_disabled, "
                 "admin_disabled_wl, expires_at, bw_limit_gb, bw_used, wl_limit_gb, wl_used "
                 "FROM users"
             )
@@ -95,7 +95,7 @@ class UsersMixin(ConnectionMixin):
                     + USAGE_SWEEP_PREDICATE
                     + " UNION SELECT substr(key, 19) FROM app_metadata "
                     "WHERE key GLOB 'user_sync_pending:*' "
-                    "UNION SELECT username FROM usage_baselines) ORDER BY username"
+                    "UNION SELECT u.username FROM usage_baselines b JOIN users u USING(account_id)) ORDER BY username"
                 )
             else:
                 query += " ORDER BY username"
@@ -110,7 +110,7 @@ class UsersMixin(ConnectionMixin):
             return [
                 cast(SweepUser, dict(row))
                 for row in await conn.rows(
-                    "SELECT username, uuid, enabled, enabled_time, enabled_wl, admin_disabled, "
+                    "SELECT username, account_id, enabled, enabled_time, enabled_wl, admin_disabled, "
                     "admin_disabled_wl, expires_at, bw_limit_gb, bw_used, wl_limit_gb, wl_used "
                     "FROM users WHERE username IN (SELECT value FROM json_each(?))"
                     + (

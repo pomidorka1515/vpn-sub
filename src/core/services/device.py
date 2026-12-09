@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import quote, urlencode
 
 from dacite import from_dict
 
-from custom_types import ClientPayload
+from custom_types import BandwidthInfo, ClientPayload
 from db.device_intents import DeviceIntentStore
+from db.state import settle_retiring_snapshot
 from errors import (
     ConflictError,
     NotFoundError,
@@ -246,6 +248,10 @@ class DeviceService(BaseService):
         """
         if operation.old is None:
             return
+        month = datetime.now(UTC).strftime("%Y-%m")
+        reset_month = await self.db.get_metadata("last_reset_month")
+        if reset_month is not None and reset_month != month:
+            await self.db.reset_monthly(month, datetime.now(UTC).strftime("%Y-%m-%d"))
         old = operation.old
         kind = "whitelist" if panel == self.whitelist_panel else "main"
         key = (panel.name, operation.account_id, operation.device_id, operation.generation)
@@ -279,13 +285,25 @@ class DeviceService(BaseService):
                     (kind + "_reset", *key),
                 )
                 total = sample.up + sample.down
-                previous = int(baseline[0]) if baseline is not None else 0
+                previous = int(baseline[0]) if baseline is not None else total
+                usage_month = await conn.row(
+                    "SELECT value FROM app_metadata WHERE key = 'watcher_usage_month'"
+                )
+                if usage_month is not None and usage_month[0] != datetime.now(UTC).strftime("%Y-%m"):
+                    # The first observation after rollover establishes a boundary;
+                    # cumulative panel counters cannot be split across midnight.
+                    previous = total
+                    candidate = None
                 pending = total < previous and (candidate is None or total < candidate[0])
                 delta = 0 if pending else total - previous if total >= previous else total
                 column = "wl_used" if kind == "whitelist" else "bw_used"
                 await conn.execute(
                     f"UPDATE users SET {column} = min(9223372036854775807 - ?, {column}) + ? WHERE account_id = ?",
                     (delta, delta, operation.account_id),
+                )
+                await conn.execute(
+                    "INSERT INTO usage_dirty SELECT username FROM users WHERE account_id = ? ON CONFLICT DO NOTHING",
+                    (operation.account_id,),
                 )
                 await conn.execute(
                     "INSERT INTO usage_baselines(kind, panel, account_id, device_id, generation, uuid, up, down, total) "
@@ -304,6 +322,12 @@ class DeviceService(BaseService):
                     await conn.execute(
                         "DELETE FROM usage_baselines WHERE kind = ? AND panel = ? AND account_id = ? AND device_id = ? AND generation = ?",
                         (kind + "_reset", *key),
+                    )
+                owner = await conn.row("SELECT username FROM users WHERE account_id = ?", (operation.account_id,))
+                if owner is not None:
+                    await settle_retiring_snapshot(
+                        conn, kind, panel.name, str(owner[0]), old["uuid"],
+                        BandwidthInfo(sample.up, sample.down, total),
                     )
         if pending:
             raise PanelUnavailableError(

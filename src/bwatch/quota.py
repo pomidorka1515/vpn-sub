@@ -18,6 +18,8 @@ from ._base import WatchJobs
 if TYPE_CHECKING:
     from custom_types import SweepUser, UserRecord
 
+__all__: list[str] = ["QuotaJobs"]
+
 
 class QuotaJobs(WatchJobs):
     """Quota transitions and durable, at-least-once notification delivery.
@@ -123,7 +125,7 @@ class QuotaJobs(WatchJobs):
         pending: dict[str, Notice] = {}
         if raw is not None:
             saved = json.loads(raw)
-            if saved.get("uuid") == state["uuid"]:
+            if saved.get("account_id") == state["account_id"]:
                 for item in saved["notices"]:
                     notice = Notice(
                         Kind[item["kind"]],
@@ -160,7 +162,7 @@ class QuotaJobs(WatchJobs):
     def _serialize_intent(state: UserRecord, pending: dict[str, Notice]) -> str:
         return json.dumps(
             {
-                "uuid": state["uuid"],
+                "account_id": state["account_id"],
                 "notices": [
                     {**asdict(notice), "kind": notice.kind.name} for notice in pending.values()
                 ],
@@ -231,7 +233,7 @@ class QuotaJobs(WatchJobs):
             if valid != pending:
                 await self._save_notices(state, valid)
             if not valid:
-                # Also remove a stale UUID or already-acknowledged outbox.
+                # Also remove an old account incarnation or acknowledged outbox.
                 await self._save_notices(state, {})
                 return None
             mapped = (await self.db.user_tgids()).get(username)
@@ -240,17 +242,19 @@ class QuotaJobs(WatchJobs):
             for marker, notice in valid.items():
                 if marker not in attempted:
                     self._notice_inflight[username] = notice
-                    return state["uuid"], int(mapped), notice, seen
+                    return state["account_id"], int(mapped), notice, seen
             return None
 
         return await self.sub.res.coordinator.run(
             [username], operation, name="watcher:notice-prepare"
         )
 
-    async def _validate_notice(self, username: str, uuid: str, tgid: int, notice: Notice) -> bool:
+    async def _validate_notice(
+        self, username: str, account_id: str, tgid: int, notice: Notice
+    ) -> bool:
         async def operation() -> bool:
             state = await self.db.get_user(username)
-            if state is None or state["uuid"] != uuid:
+            if state is None or state["account_id"] != account_id:
                 return False
             if await self.db.get_metadata(f"user_sync_pending:{username}") is not None:
                 return False
@@ -269,11 +273,17 @@ class QuotaJobs(WatchJobs):
         )
 
     async def _ack_notice(
-        self, username: str, uuid: str, tgid: int, notice: Notice, before: set[str], after: set[str]
+        self,
+        username: str,
+        account_id: str,
+        tgid: int,
+        notice: Notice,
+        before: set[str],
+        after: set[str],
     ) -> None:
         async def operation() -> None:
             state = await self.db.get_user(username)
-            if state is None or state["uuid"] != uuid:
+            if state is None or state["account_id"] != account_id:
                 return
             mapped = (await self.db.user_tgids()).get(username)
             if mapped is None or int(mapped) != tgid:
@@ -301,7 +311,7 @@ class QuotaJobs(WatchJobs):
             return
         attempted: set[str] = set()
         while prepared := await self._prepare_notice(username, attempted):
-            uuid, tgid, notice, seen = prepared
+            account_id, tgid, notice, seen = prepared
             attempted.add(notice.marker)
             before = set(seen)
             try:
@@ -310,10 +320,10 @@ class QuotaJobs(WatchJobs):
                     tgid,
                     notice,
                     seen,
-                    validate=partial(self._validate_notice, username, uuid, tgid, notice),
+                    validate=partial(self._validate_notice, username, account_id, tgid, notice),
                 )
                 if accepted:
-                    await self._ack_notice(username, uuid, tgid, notice, before, seen)
+                    await self._ack_notice(username, account_id, tgid, notice, before, seen)
             finally:
                 self._notice_inflight.pop(username, None)
 

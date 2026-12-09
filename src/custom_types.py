@@ -119,7 +119,7 @@ class SupportsKeysAndGetItem[KT, VT](Protocol):
 
 class SweepUser(TypedDict):
     username: str
-    uuid: str
+    account_id: str
     enabled: int
     enabled_time: int
     enabled_wl: int
@@ -133,6 +133,7 @@ class SweepUser(TypedDict):
 
 
 class UpdateUser(SweepUser):
+    uuid: str
     token: str
     auth_token: str | None
     auth_token_expires_at: int | None
@@ -141,7 +142,6 @@ class UpdateUser(SweepUser):
 
 
 class UserRecord(UpdateUser):
-    account_id: str
     device_limit: int
     panel_email: NotRequired[str]
     ext_username: str | None

@@ -18,8 +18,10 @@ from tests.support.subscriptions import close_subscription, make_subscription
 from tests.support.users import USER_UUID
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
     from pathlib import Path
+
+__all__: list[str] = []
 
 
 @pytest.mark.asyncio
@@ -41,7 +43,7 @@ async def test_snapshot_does_not_guess_incompatible_or_unknown_starts(
     async def sample(value: int | None) -> None:
         nonlocal now
         now += 60
-        panel.clients = [] if value is None else [make_panel_client("alice", [1], up=value)]
+        panel.clients = [] if value is None else [make_panel_client(email, [1], up=value)]
         await watch.record_daily_snapshot()
 
     try:
@@ -53,6 +55,7 @@ async def test_snapshot_does_not_guess_incompatible_or_unknown_starts(
             displayname="Alice",
             bw_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await sample(100)
         await sample(150)
         assert (await db.get_bandwidth_snapshots("alice", 0))[0].get("start_ts") == now - 60
@@ -101,7 +104,7 @@ async def test_daily_snapshot_outage_retries_complete_sample(
 
     def readings(total: int) -> None:
         for panel in panels:
-            panel.clients = [make_panel_client("alice", [1], up=total, down=total * 2)]
+            panel.clients = [make_panel_client(email, [1], up=total, down=total * 2)]
 
     try:
         await db.create_user(
@@ -113,6 +116,7 @@ async def test_daily_snapshot_outage_retries_complete_sample(
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         readings(100)
         await watch.start()
         await watch.record_daily_snapshot()
@@ -249,7 +253,9 @@ async def test_daily_history_survives_repeated_scheduled_restarts(
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": await traffic(whitelist, work=work)}
+        return {
+            "panel": {email: BandwidthInfo(total, total * 2, total * 3) for email in known or {}}
+        }
 
     sub.bandwidth_svc.all_traffic = traffic  # type: ignore[method-assign]
     sub.bandwidth_svc.panel_traffic = panel_traffic  # type: ignore[method-assign]
@@ -307,7 +313,9 @@ async def test_daily_snapshot_retry_reloads_durable_baselines(
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": {"alice": BandwidthInfo(total, total * 2, total * 3)}}
+        return {
+            "panel": {email: BandwidthInfo(total, total * 2, total * 3) for email in known or {}}
+        }
 
     sub.bandwidth_svc.panel_traffic = traffic  # type: ignore[method-assign]
     save = db.add_bandwidth_snapshots
@@ -317,9 +325,10 @@ async def test_daily_snapshot_retry_reloads_durable_baselines(
         *,
         baselines: str | None = None,
         starts: dict[str, int | None] | None = None,
+        baseline_names: Collection[str] | None = None,
     ) -> None:
         if committed:
-            await save(rows, baselines=baselines, starts=starts)
+            await save(rows, baselines=baselines, starts=starts, baseline_names=baseline_names)
         raise asyncio.CancelledError from None
 
     try:
@@ -386,7 +395,11 @@ async def test_daily_snapshot_reset_confirmation_survives_restart(
         return (
             {}
             if total is None
-            else {"panel": {"alice": BandwidthInfo(total, total * 2, total * 3)}}
+            else {
+                "panel": {
+                    email: BandwidthInfo(total, total * 2, total * 3) for email in known or {}
+                }
+            }
         )
 
     sub.bandwidth_svc.panel_traffic = traffic  # type: ignore[method-assign]
@@ -441,7 +454,7 @@ async def test_daily_history_keeps_panel_reset_domains_independent(
         if require_complete and "a" not in readings:
             raise PanelUnavailableError("panel a unavailable") from None
         return {
-            panel: {"alice": BandwidthInfo(total, total * 2, total * 3)}
+            panel: {email: BandwidthInfo(total, total * 2, total * 3) for email in known or {}}
             for panel, total in readings.items()
         }
 

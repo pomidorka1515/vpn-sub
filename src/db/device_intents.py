@@ -10,6 +10,7 @@ from errors import ConflictError, NotFoundError
 from util import generate_token
 
 from .notification_episodes import clear_notification_episodes
+from .state import seed_device_snapshot
 
 if TYPE_CHECKING:
     from .common import Connection
@@ -407,6 +408,11 @@ class DeviceIntentStore:
                 )
                 if updated != 1:
                     raise ConflictError("Device operation identity changed") from None
+                if operation.kind == "reset":
+                    await conn.execute(
+                        "DELETE FROM usage_baselines WHERE account_id = ? AND device_id = ? AND generation = ?",
+                        (operation.account_id, operation.device_id, operation.generation),
+                    )
                 for target in operation.targets:
                     panel = json.loads(target)
                     if not panel["inbounds"]:
@@ -421,6 +427,10 @@ class DeviceIntentStore:
                             operation.generation + (operation.kind == "reset"),
                             operation.new["uuid"],
                         ),
+                    )
+                    await seed_device_snapshot(
+                        conn, "whitelist" if panel["whitelist"] else "main",
+                        panel["name"], str(owner[0]), operation.new["uuid"],
                     )
                 if operation.kind == "account_create":
                     await conn.execute(

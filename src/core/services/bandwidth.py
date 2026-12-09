@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from .panel import PanelService, WorkClass
     from .user import CommonUserService
 
+__all__: list[str] = ["BandwidthService"]
+
 
 class BandwidthService(BaseService):
     def __init__(
@@ -47,29 +49,28 @@ class BandwidthService(BaseService):
         *,
         work: WorkClass = "foreground",
     ) -> BandwidthInfo:
-        """Omit missing traffic and rows whose email or UUID no longer matches the user.
+        """Sum the account's active slots, omitting missing or mismatched traffic.
 
         Identity is sampled after panel I/O, without taking a user mutation lock:
         callers may already hold that lock while gathering this read in child tasks.
         """
         self.require_panels()
         await self.user_svc.user(username)
-        rows = await self.panel_svc.map_panels(
-            self._target_panels(whitelist),
-            lambda panel: self.panel_svc.client_traffic(panel, username),
-            work=work,
+        devices = [d for d in await self.db.list_usage_devices() if d["username"] == username]
+        values = await self.panel_traffic(
+            whitelist, work=work, known={d["panel_email"]: d["uuid"] for d in devices}
         )
-        user = await self.db.get_user(username)
+        current = {
+            (d["panel_email"], d["uuid"])
+            for d in await self.db.list_usage_devices()
+            if d["username"] == username
+        }
+        accepted = {d["panel_email"] for d in devices if (d["panel_email"], d["uuid"]) in current}
         owned = [
-            row
-            for row in rows
-            if user is not None
-            and row is not None
-            and row.email == username
-            and row.uuid == user["uuid"]
+            row for rows in values.values() for email, row in rows.items() if email in accepted
         ]
-        up = sum(row.up for row in owned)
-        down = sum(row.down for row in owned)
+        up = sum(row.upload for row in owned)
+        down = sum(row.download for row in owned)
         return BandwidthInfo(up, down, up + down)
 
     async def all_traffic(
@@ -78,12 +79,30 @@ class BandwidthService(BaseService):
         *,
         work: WorkClass = "foreground",
     ) -> dict[str, BandwidthInfo]:
-        panels = await self.panel_traffic(whitelist, work=work, require_complete=True)
+        """Complete-panel, account-owned totals across all published slots."""
+        devices = await self.db.list_usage_devices()
+        panels = await self.panel_traffic(
+            whitelist,
+            work=work,
+            require_complete=True,
+            known={d["panel_email"]: d["uuid"] for d in devices},
+        )
+        current = {
+            (d["account_id"], d["id"], d["generation"]) for d in await self.db.list_usage_devices()
+        }
+        owners = {
+            d["panel_email"]: d["username"]
+            for d in devices
+            if (d["account_id"], d["id"], d["generation"]) in current
+        }
         totals: dict[str, BandwidthInfo] = {}
         for values in panels.values():
             for email, traffic in values.items():
-                old = totals.get(email, BandwidthInfo(0, 0, 0))
-                totals[email] = BandwidthInfo(
+                if email not in owners:
+                    continue
+                name = owners[email]
+                old = totals.get(name, BandwidthInfo(0, 0, 0))
+                totals[name] = BandwidthInfo(
                     old.upload + traffic.upload,
                     old.download + traffic.download,
                     old.total + traffic.total,
@@ -91,22 +110,19 @@ class BandwidthService(BaseService):
         return totals
 
     async def subscription_bandwidth(self, username: str, uuid: str) -> BandwidthInfo:
-        """Display-only counters filtered against the subscription's user snapshot."""
+        """Account totals for an explicitly selected, still-active credential."""
         self.require_panels()
-        rows = await asyncio.gather(
-            *(
-                self.panel_svc.subscription_traffic(panel, username)
-                for panel in self._target_panels(False)
-            )
+        device = next(
+            (
+                d
+                for d in await self.db.list_usage_devices()
+                if d["panel_email"] == username and d["uuid"] == uuid
+            ),
+            None,
         )
-        owned = [
-            row
-            for row in rows
-            if row is not None and row[0] == row[2] == username and row[1] == row[3] == uuid
-        ]
-        up = sum(row[4] for row in owned)
-        down = sum(row[5] for row in owned)
-        return BandwidthInfo(up, down, up + down)
+        if device is None:
+            return BandwidthInfo(0, 0, 0)
+        return await self.bandwidth(device["username"])
 
     async def panel_traffic(
         self,
@@ -127,7 +143,7 @@ class BandwidthService(BaseService):
         if not panels:
             return {}
         if known is None:
-            known = {user["username"]: user["uuid"] for user in await self.db.list_sweep_users()}
+            known = {d["panel_email"]: d["uuid"] for d in await self.db.list_usage_devices()}
         snapshots = await asyncio.gather(
             *(
                 self.panel_svc.traffic_snapshot(panel, work=work, allow_stale=False)
@@ -147,10 +163,13 @@ class BandwidthService(BaseService):
                     ) from snapshot
                 continue
             values = result[panel.name] = {}
-            for email, uuid, _traffic_email, _traffic_uuid, up, down in snapshot.rows:
-                if known.get(email) != uuid:
+            for email, uuid, traffic_email, traffic_uuid, up, down in snapshot.rows:
+                if known.get(email) != uuid or email != traffic_email or uuid != traffic_uuid:
                     continue
-                values[email] = BandwidthInfo(up, down, up + down)
+                value = BandwidthInfo(up, down, up + down)
+                if email in values and values[email] != value:
+                    raise PanelUnavailableError("Conflicting duplicate client counters") from None
+                values[email] = value
         return result
 
     async def get_bw_history(self, username: str, days: int = 30) -> list[BandwidthSnapshot]:

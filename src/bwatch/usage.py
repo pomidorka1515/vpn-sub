@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
     from ._base import Counters
 
+__all__: list[str] = ["UsageJobs"]
+
 
 class UsageJobs(WatchJobs):
     """Durable per-panel bandwidth accounting and monthly rollover."""
@@ -20,6 +22,7 @@ class UsageJobs(WatchJobs):
         self._usage_month = None
         self._usage_ready = False
         self._usage_known: dict[str, str] = {}
+        self._usage_owners: dict[str, str] = {}
         self._usage_main: set[str] = set()
         self._usage_wl: set[str] = set()
         self._usage_keys: dict[str, set[UsageBaselineKey]] = {}
@@ -84,16 +87,24 @@ class UsageJobs(WatchJobs):
                     self._usage_main.add(name)
                 if state["wl_limit_gb"]:
                     self._usage_wl.add(name)
-                if name in self._usage_main or name in self._usage_wl:
-                    self._usage_known[name] = state["uuid"]
+            devices = await self.db.list_usage_devices()
+            self._usage_known = {d["panel_email"]: d["uuid"] for d in devices}
+            self._usage_owners = {d["panel_email"]: d["username"] for d in devices}
+            identities = {(d["username"], d["uuid"]) for d in devices}
+            retained = {
+                (d["username"], d["uuid"])
+                for d in await self.db.list_usage_devices(include_pending=True)
+            }
             accepted: UsageBaselines = {}
             for key, value in saved.items():
                 kind, _, name, uuid = key
                 metered = self._usage_main if kind.startswith("main") else self._usage_wl
-                if name in metered and self._usage_known[name] == uuid:
+                if name in metered and (name, uuid) in identities:
                     accepted[key] = value
                     self._usage_stale.discard(key)
-                else:
+                elif name not in metered or (name, uuid) not in retained:
+                    # A pending old generation belongs to lifecycle settlement,
+                    # not to the periodic poll's stale-row cleanup.
                     self._usage_stale.add(key)
             self._apply_usage_baselines(accepted, set())
         self._usage_ready = True
@@ -138,13 +149,17 @@ class UsageJobs(WatchJobs):
                     removals.update(
                         (reset_kind, panel, name, uuid)
                         for panel, name, uuid in pending
-                        if name not in values.get(panel, {})
+                        if not any(
+                            self._usage_owners.get(email) == name and known[email] == uuid
+                            for email in values.get(panel, {})
+                        )
                     )
                 for panel, readings in values.items():
-                    for name, current in readings.items():
+                    for email, current in readings.items():
+                        name = self._usage_owners[email]
                         if name not in metered:
                             continue
-                        key = (panel, name, known[name])
+                        key = (panel, name, known[email])
                         previous = None if clear else baseline.get(key)
                         candidate = None if clear else pending.get(key)
                         delta = 0
@@ -178,10 +193,19 @@ class UsageJobs(WatchJobs):
                     return
                 # A UUID or metering change during panel I/O stays dirty until
                 # the next poll. This also catches change-away-and-back races.
-                valid = {
+                valid_names = {
                     state["username"]
                     for state in await self.db.list_sweep_users_for(candidates, clean_usage=True)
-                    if known.get(state["username"]) == state["uuid"]
+                }
+                current = {d["panel_email"]: d["uuid"] for d in await self.db.list_usage_devices()}
+                valid = {
+                    name
+                    for name in valid_names
+                    if all(
+                        current.get(email) == uuid
+                        for email, uuid in known.items()
+                        if self._usage_owners[email] == name
+                    )
                 }
                 baselines = {key: value for key, value in changes.items() if key[2] in valid}
                 removed = {key for key in removals if key[2] in valid} | self._usage_stale

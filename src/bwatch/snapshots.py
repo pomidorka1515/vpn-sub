@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, cast
 
 from custom_types import BandwidthInfo
+from db.state import snapshot_delta
 from errors import PanelUnavailableError
 from sysutil import SysUtil
 
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
     from config import JsonDict
     from custom_types import UserRecord
     from db.state import StateSnapshot
+
+__all__: list[str] = ["SnapshotJobs"]
 
 
 class SnapshotJobs(WatchJobs):
@@ -34,42 +37,19 @@ class SnapshotJobs(WatchJobs):
         baseline for a single bad reading, but count post-reset traffic once
         confirmed, including traffic present in the first low reading.
         """
-        if current is None:
-            return 0, 0, None, None
-        if last is None:
-            return 0, 0, current, None
-        if current.upload < last.upload or current.download < last.download:
-            if (
-                pending is None
-                or current.upload < pending.upload
-                or current.download < pending.download
-            ):
-                return 0, 0, None, current
-            return (
-                int(
-                    current.upload if current.upload < last.upload else current.upload - last.upload
-                ),
-                int(
-                    current.download
-                    if current.download < last.download
-                    else current.download - last.download,
-                ),
-                current,
-                None,
-            )
-        return (
-            int(current.upload - last.upload),
-            int(current.download - last.download),
-            current,
-            None,
-        )
+        return snapshot_delta(current, last, pending)
 
     async def _load_snapshot_baselines(self, states: list[UserRecord]) -> bool:
         raw = await self.db.get_metadata("watcher_snapshot_baselines")
         if raw is None:
             return False
         saved = json.loads(raw)
-        identities = {state["username"]: state["uuid"] for state in states}
+        accounts = {state["account_id"] for state in states}
+        identities = {
+            (d["username"], d["uuid"])
+            for d in await self.db.list_usage_devices(include_pending=True)
+            if d["account_id"] in accounts
+        }
         self.snap_mem, self.snap_wl_mem = {}, {}
         self._snap_reset_mem, self._snap_reset_wl_mem = {}, {}
         # Aggregate baselines cannot recover independent panel reset domains.
@@ -83,18 +63,26 @@ class SnapshotJobs(WatchJobs):
             ("whitelist_reset", self._snap_reset_wl_mem),
         ):
             for panel, name, uuid, up, down, total in records.get(kind, []):
-                if identities.get(name) == uuid:
+                if (name, uuid) in identities:
                     target[panel, name, uuid] = BandwidthInfo(up, down, total)
         return True
 
     async def _traffic(
         self,
         states: list[UserRecord],
-    ) -> tuple[dict[str, dict[str, BandwidthInfo]], dict[str, dict[str, BandwidthInfo]]]:
+    ) -> tuple[
+        dict[str, dict[tuple[str, str], BandwidthInfo]],
+        dict[str, dict[tuple[str, str], BandwidthInfo]],
+    ]:
         # Daily samples are all-or-nothing across both traffic classes. A failed
         # read must leave rows and baselines untouched for the scheduled retry.
+        devices = await self.db.list_usage_devices()
+        known = {d["panel_email"]: d["uuid"] for d in devices}
+        owners = {d["panel_email"]: (d["username"], d["uuid"]) for d in devices}
         main = (
-            await self.sub.bandwidth_svc.panel_traffic(work="background", require_complete=True)
+            await self.sub.bandwidth_svc.panel_traffic(
+                work="background", require_complete=True, known=known
+            )
             if any(s["bw_limit_gb"] for s in states)
             else {}
         )
@@ -103,11 +91,21 @@ class SnapshotJobs(WatchJobs):
                 whitelist=True,
                 work="background",
                 require_complete=True,
+                known=known,
             )
             if any(s["wl_limit_gb"] for s in states)
             else {}
         )
-        return main, wl
+
+        def attributed(
+            values: dict[str, dict[str, BandwidthInfo]],
+        ) -> dict[str, dict[tuple[str, str], BandwidthInfo]]:
+            return {
+                panel: {owners[email]: value for email, value in rows.items() if email in owners}
+                for panel, rows in values.items()
+            }
+
+        return attributed(main), attributed(wl)
 
     async def record_daily_snapshot(self) -> None:
         async def operation() -> None:
@@ -136,64 +134,48 @@ class SnapshotJobs(WatchJobs):
                 raise exc from None
 
             async def commit() -> None:
-                current_states = await self.sub.user_svc.list_user_states()
-                # SQLite may have committed even if the previous call was cancelled.
-                await self._load_snapshot_baselines(current_states)
-                raw = await self.db.get_metadata("watcher_snapshot_baselines")
-                saved = json.loads(raw or "{}")
-                # Timestamp each independent counter, not merely the last job:
-                # missing clients and unconfirmed resets retain older baselines.
-                times = {
-                    tuple(record[:4]): int(record[4])
-                    for record in cast(
-                        list[tuple[str, str, str, str, int]], saved.get("sample_times", [])
-                    )
-                }
-                next_main, next_wl = dict(self.snap_mem), dict(self.snap_wl_mem)
-                reset_main, reset_wl = dict(self._snap_reset_mem), dict(self._snap_reset_wl_mem)
-                identities = {state["username"]: state["uuid"] for state in current_states}
-
-                def serialize_baselines() -> str:
-                    return json.dumps(
-                        {
-                            "version": 2,
-                            "sample_times": [
-                                [*key, ts]
-                                for key, ts in times.items()
-                                if identities.get(key[2]) == key[3]
-                            ],
-                            "counters": {
-                                kind: [
-                                    [*key, int(value.upload), int(value.download), int(value.total)]
-                                    for key, value in values.items()
-                                    if identities.get(key[1]) == key[2]
-                                ]
-                                for kind, values in (
-                                    ("main", next_main),
-                                    ("whitelist", next_wl),
-                                    ("main_reset", reset_main),
-                                    ("whitelist_reset", reset_wl),
-                                )
-                            },
-                        },
-                    )
-
-                saved_baselines = raw
                 old_by_name = {state["username"]: state for state in states}
                 names = list(old_by_name)
                 for offset in range(0, len(names), self._SNAPSHOT_CHUNK_SIZE):
                     chunk_names = names[offset : offset + self._SNAPSHOT_CHUNK_SIZE]
 
                     async def commit_chunk(chunk_names: list[str] = chunk_names) -> None:
-                        nonlocal saved_baselines
                         # Validate under this chunk's locks. This replaces the
                         # isuser()/get_user_state() pair for every user.
                         chunk_states = await self.db.list_sweep_users_for(chunk_names)
+                        # Other accounts may settle a retiring device between
+                        # chunks. Reload the shared document under these locks;
+                        # never overwrite their history checkpoint with our copy.
+                        await self._load_snapshot_baselines(
+                            await self.sub.user_svc.list_user_states()
+                        )
+                        raw_chunk = await self.db.get_metadata("watcher_snapshot_baselines")
+                        saved_baselines = raw_chunk
+                        chunk_saved = json.loads(raw_chunk or "{}")
+                        times = {
+                            tuple(record[:4]): int(record[4])
+                            for record in cast(
+                                list[tuple[str, str, str, str, int]],
+                                chunk_saved.get("sample_times", []),
+                            )
+                        }
+                        next_main, next_wl = dict(self.snap_mem), dict(self.snap_wl_mem)
+                        reset_main, reset_wl = (
+                            dict(self._snap_reset_mem),
+                            dict(self._snap_reset_wl_mem),
+                        )
+                        identities = {
+                            (d["username"], d["uuid"])
+                            for d in await self.db.list_usage_devices(include_pending=True)
+                        }
+                        current_identities = {
+                            (d["username"], d["uuid"]) for d in await self.db.list_usage_devices()
+                        }
                         rows: list[tuple[str, int, int, int, int, int]] = []
                         starts: dict[str, int | None] = {}
                         for state in chunk_states:
                             old = old_by_name[state["username"]]
-                            if state["uuid"] != old["uuid"]:
+                            if state["account_id"] != old["account_id"]:
                                 continue
                             name = state["username"]
                             deltas: list[int] = []
@@ -219,15 +201,25 @@ class SnapshotJobs(WatchJobs):
                                     key
                                     for key in baseline_values.keys() | resets.keys()
                                     if key[1] == name
-                                } | {(panel, name, state["uuid"]) for panel in values}
+                                } | {
+                                    (panel, owner, uuid)
+                                    for panel, readings in values.items()
+                                    for owner, uuid in readings
+                                    if owner == name
+                                }
                                 for key in keys:
                                     time_key = (kind, *key)
-                                    if not limit or key[2] != state["uuid"]:
+                                    if (name, key[2]) in identities and (
+                                        name,
+                                        key[2],
+                                    ) not in current_identities:
+                                        continue
+                                    if not limit or (name, key[2]) not in current_identities:
                                         baseline_values.pop(key, None)
                                         resets.pop(key, None)
                                         times.pop(time_key, None)
                                         continue
-                                    current = values.get(key[0], {}).get(name)
+                                    current = values.get(key[0], {}).get((name, key[2]))
                                     previous = baseline_values.get(key)
                                     uncertain = (
                                         current is None
@@ -264,21 +256,47 @@ class SnapshotJobs(WatchJobs):
                                 start if start is not None and start <= sampled_at else None
                             )
 
-                        baselines = serialize_baselines()
+                        baselines = json.dumps(
+                            {
+                                "version": 2,
+                                "sample_times": [
+                                    [*key, ts]
+                                    for key, ts in times.items()
+                                    if (key[2], key[3]) in identities
+                                ],
+                                "counters": {
+                                    kind: [
+                                        [
+                                            *key,
+                                            int(value.upload),
+                                            int(value.download),
+                                            int(value.total),
+                                        ]
+                                        for key, value in values.items()
+                                        if (key[1], key[2]) in identities
+                                    ]
+                                    for kind, values in (
+                                        ("main", next_main),
+                                        ("whitelist", next_wl),
+                                        ("main_reset", reset_main),
+                                        ("whitelist_reset", reset_wl),
+                                    )
+                                },
+                            }
+                        )
                         await self.db.add_bandwidth_snapshots(
                             rows,
                             baselines=baselines if baselines != saved_baselines else None,
                             starts=starts,
+                            baseline_names=[row[0] for row in rows],
                         )
-                        saved_baselines = baselines
 
                     await self.sub.res.coordinator.run(
                         chunk_names,
                         commit_chunk,
                         name="watcher:snapshot",
                     )
-                self.snap_mem, self.snap_wl_mem = next_main, next_wl
-                self._snap_reset_mem, self._snap_reset_wl_mem = reset_main, reset_wl
+                await self._load_snapshot_baselines(await self.sub.user_svc.list_user_states())
                 await self.db.delete_metadata("daily_bw_snapshot_failures")
                 self._failure = None
 
