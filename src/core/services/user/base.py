@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from custom_types import BandwidthInfo, UserInfo, UserInfoBandwidth, UserInfoBandwidthTotal
+from custom_types import AccountInfo, BandwidthInfo, UserInfoBandwidth, UserInfoBandwidthTotal
 from errors import ConflictError, PanelRejectedError
 
 from ...common import BaseService
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from config import JsonValue
+    from custom_types import UserInfo
     from session.client import XUiSession
 
     from ...common import SharedCoreResources
@@ -100,9 +101,12 @@ class BusinessUserBase(BaseService):
             await self.panel_svc.invalidate_inbounds(panel)
 
     async def get_info(self, username: str, pretty: bool = False) -> UserInfo:
+        del username, pretty
+        raise ConflictError("Account credentials require explicit device selection") from None
+
+    async def get_account_info(self, username: str, pretty: bool = False) -> AccountInfo:
         """Return usage in bytes, or decimal MB when pretty; limits remain in GB."""
         self.require_panels()
-        conf = self.cfg.view()
         user = await self.user_svc.user(username)
         bw, wl, online = await asyncio.gather(
             self.bandwidth_svc.bandwidth(username),
@@ -111,11 +115,8 @@ class BusinessUserBase(BaseService):
         )
         if pretty:
             bw, wl = bw.format_all_mb(), wl.format_all_mb()
-        return UserInfo(
-            token=user["token"],
-            link=f"{conf['domain']}/{conf['uri'].strip('/')}?token={user['token']}",
+        return AccountInfo(
             displayname=user["displayname"],
-            uuid=user["uuid"],
             fingerprint=user["fingerprint"],
             enabled=bool(user["enabled"]),
             wl_enabled=bool(user["enabled_wl"]),

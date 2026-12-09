@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from config import JsonValue
+    from custom_types import JsonifyValue
     from db.device_intents import DeviceOperation
     from session.client import XUiSession
 
@@ -769,6 +770,72 @@ class DeviceService(BaseService):
             for row in rows
         ]
         return int(account[1]), devices
+
+    async def security_status(self, username: str) -> dict[str, JsonifyValue]:
+        async with self.db.connection() as conn:
+            row = await conn.row(
+                "SELECT s.active_ban_id, s.ban_started_at, s.ban_expires_at, s.strikes, "
+                "s.last_violation_at, s.reason, s.offending_device_id, "
+                "EXISTS(SELECT 1 FROM app_metadata WHERE key = ?) AS pending "
+                "FROM users u JOIN account_security s USING(account_id) WHERE u.username = ?",
+                (f"user_sync_pending:{username}", username),
+            )
+        if row is None:
+            raise NotFoundError("User not found") from None
+        return {
+            "banned": row["active_ban_id"] is not None,
+            "ban_started_at": row["ban_started_at"],
+            "ban_expires_at": row["ban_expires_at"],
+            "strikes": row["strikes"],
+            "last_violation_at": row["last_violation_at"],
+            "reason": row["reason"],
+            "offending_device_id": row["offending_device_id"],
+            "reconciliation_pending": bool(row["pending"]),
+        }
+
+    @user_mutation
+    async def lift_ban(self, username: str) -> bool:
+        async with self.db.transaction(immediate=True) as conn:
+            account = await conn.row("SELECT account_id FROM users WHERE username = ?", (username,))
+            if account is None:
+                raise NotFoundError("User not found") from None
+            changed = await conn.execute(
+                "UPDATE account_security SET active_ban_id = NULL, ban_started_at = NULL, "
+                "ban_expires_at = NULL, reason = NULL, offending_device_id = NULL, incident_id = NULL "
+                "WHERE account_id = ? AND active_ban_id IS NOT NULL",
+                (account[0],),
+            )
+            if changed:
+                await conn.execute(
+                    "INSERT INTO app_metadata(key, value) VALUES (?, 'enabled') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (f"user_sync_pending:{username}",),
+                )
+        if changed:
+            await self.audit_svc.audit_committed(
+                name="security_ban_lift", info={"username": username}
+            )
+        if await self.db.get_metadata(f"user_sync_pending:{username}") is not None:
+            try:
+                self.require_panels()
+                await self.reconcile_user(username)
+            except Exception:
+                return False
+        return await self.db.get_metadata(f"user_sync_pending:{username}") is None
+
+    @user_mutation
+    async def clear_strikes(self, username: str) -> None:
+        async with self.db.transaction(immediate=True) as conn:
+            changed = await conn.execute(
+                "UPDATE account_security SET strikes = 0, last_violation_at = NULL "
+                "WHERE account_id = (SELECT account_id FROM users WHERE username = ?)",
+                (username,),
+            )
+            if not changed:
+                raise NotFoundError("User not found") from None
+        await self.audit_svc.audit_committed(
+            name="security_strikes_clear", info={"username": username}
+        )
 
     @user_mutation
     async def rename_device(self, username: str, device_id: str, label: str) -> None:

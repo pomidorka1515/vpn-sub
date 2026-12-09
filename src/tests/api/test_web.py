@@ -89,6 +89,159 @@ async def test_sensitive_web_responses_are_not_stored(web_api: tuple[Quart, Data
     assert "no-store" not in response.headers["Cache-Control"]
 
 
+async def test_device_http_ownership_and_credentials(web_api: tuple[Quart, Database]) -> None:
+    app, db = web_api
+    await db.create_user(username="bob", uuid=str(uuid.uuid4()), token="b" * 40,
+                         fingerprint="chrome", displayname="Bob")
+    await db.set_auth_token("alice", "a" * 100)
+    client = app.test_client()
+    assert (await client.get("/custom/webapi/devices")).status_code == 401
+    client.set_cookie("localhost", "auth_token", "a" * 100)
+    response = await client.get("/custom/webapi/devices")
+    body = (await response.get_json())["obj"]
+    assert body["limit"] == 1
+    device = body["devices"][0]["id"]
+    assert "token" not in str(body)
+    assert "uuid" not in str(body)
+    sub = app.extensions["subscriptions"][0]
+    bob_device = (await sub.device_svc.list_devices("bob"))[1][0]["id"]
+    assert (await client.get(f"/custom/webapi/devices/link?device={bob_device}")).status_code == 404
+    assert (await client.post("/custom/webapi/devices/rename", json={"device": bob_device, "label": "x"})).status_code == 404
+    link = await client.get(f"/custom/webapi/devices/link?device={device}")
+    assert link.status_code == 200
+    assert link.headers["Cache-Control"] == "no-store"
+    assert (await link.get_json())["obj"]["link"].endswith("token=" + "a" * 40)
+    qr = await client.get(f"/custom/webapi/devices/qr?device={device}")
+    assert qr.status_code == 200
+    assert qr.mimetype == "image/png"
+    assert qr.headers["Cache-Control"] == "no-store"
+    assert (await client.post("/custom/webapi/devices/create", json={"label": "Second"})).status_code == 409
+    assert (await client.post("/custom/webapi/devices/delete", json={"device": device})).status_code == 409
+    assert (await client.post("/custom/webapi/reset")).status_code == 404
+    assert (await client.get("/custom/webapi/qr")).status_code == 404
+    assert await db.auth_token_to_user("a" * 100) == "alice"
+
+
+async def test_device_admin_permissions_and_security(web_api: tuple[Quart, Database]) -> None:
+    app, db = web_api
+    sub = app.extensions["subscriptions"][0]
+    AsyncApi(app=app, cfg=config_snapshot(subscription_config(uri="custom")), sub=sub,
+             bw=make_watch(db, sub), limiter=app.extensions["limiter"],
+             audit_cfg=MagicMock(spec=AsyncLinesConfig))
+    client = app.test_client()
+    root = {"Authorization": "secret"}
+    created = await client.post("/custom/api/auth/create", headers=root,
+                                json={"kind": "tokens", "name": "reader", "permissions": ["user.read", "user.devices.read"]})
+    assert created.status_code == 201
+    reader = {"Authorization": (await created.get_json())["obj"]["token"]}
+    response = await client.get("/custom/api/user/devices?user=alice", headers=reader)
+    assert response.status_code == 200
+    device = (await response.get_json())["obj"]["devices"][0]["id"]
+    assert (await client.get(f"/custom/api/user/devices/link?user=alice&device={device}", headers=reader)).status_code == 403
+    created = await client.post("/custom/api/auth/create", headers=root,
+                                json={"kind": "tokens", "name": "link-reader", "permissions": ["user.read", "user.devices.link"]})
+    assert created.status_code == 201
+    link_reader = {"Authorization": (await created.get_json())["obj"]["token"]}
+    link = await client.get(f"/custom/api/user/devices/link?user=alice&device={device}", headers=link_reader)
+    assert link.status_code == 200
+    assert link.headers["Cache-Control"] == "no-store"
+    assert (await link.get_json())["obj"]["link"].endswith("token=" + "a" * 40)
+    assert (await client.get("/custom/api/user/devices?user=alice", headers=link_reader)).status_code == 403
+    assert (await client.post("/custom/api/user/devices/limit", headers=reader, json={"user": "alice", "limit": 0})).status_code == 403
+    assert (await client.post("/custom/api/user/devices/limit", headers=root, json={"user": "alice", "limit": True})).status_code == 400
+    assert (await client.post("/custom/api/user/devices/limit", headers=root, json={"user": "alice", "limit": 0})).status_code == 200
+    async with db.transaction(immediate=True) as conn:
+        await conn.execute("UPDATE account_security SET active_ban_id='ban', ban_started_at=1, ban_expires_at=9999999999, strikes=3 WHERE account_id=(SELECT account_id FROM users WHERE username='alice')")
+    assert (await client.get("/custom/api/user/security?user=alice", headers=reader)).status_code == 403
+    assert (await client.post("/custom/api/user/security/clear-strikes", headers=root, json={"user": "alice"})).status_code == 200
+    status = (await (await client.get("/custom/api/user/security?user=alice", headers=root)).get_json())["obj"]
+    assert status["banned"] is True
+    assert status["strikes"] == 0
+    assert (await client.post("/custom/api/user/security/lift", headers=root, json={"user": "alice"})).status_code == 200
+    status = (await (await client.get("/custom/api/user/security?user=alice", headers=root)).get_json())["obj"]
+    assert status["banned"] is False
+    assert status["strikes"] == 0
+
+
+async def test_device_http_reset_preserves_other_links_and_session(
+    web_api: tuple[Quart, Database],
+) -> None:
+    app, db = web_api
+    sub = app.extensions["subscriptions"][0]
+    await db.set_auth_token("alice", "a" * 100)
+    await sub.device_svc.set_device_limit("alice", 2)
+    client = app.test_client()
+    client.set_cookie("localhost", "auth_token", "a" * 100)
+    first = (await sub.device_svc.list_devices("alice"))[1][0]["id"]
+    old_first = await sub.device_svc.get_link("alice", first)
+    response = await client.post("/custom/webapi/devices/create", json={"label": "Tablet"})
+    assert response.status_code == 201
+    second = (await response.get_json())["obj"]["id"]
+    old_second = await sub.device_svc.get_link("alice", second)
+    response = await client.post("/custom/webapi/devices/reset", json={"device": second})
+    assert response.status_code == 200
+    assert await sub.device_svc.get_link("alice", first) == old_first
+    assert await sub.device_svc.get_link("alice", second) != old_second
+    assert await db.auth_token_to_user("a" * 100) == "alice"
+    assert (await client.get("/custom/webapi/devices")).status_code == 200
+    assert (await client.post("/custom/webapi/devices/delete", json={"device": second})).status_code == 200
+    assert (await client.get(f"/custom/webapi/devices/link?device={second}")).status_code == 404
+
+
+async def test_security_lift_retains_strikes_and_reports_pending(
+    web_api: tuple[Quart, Database], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, db = web_api
+    sub = app.extensions["subscriptions"][0]
+    AsyncApi(app=app, cfg=config_snapshot(subscription_config(uri="custom")), sub=sub,
+             bw=make_watch(db, sub), limiter=app.extensions["limiter"],
+             audit_cfg=MagicMock(spec=AsyncLinesConfig))
+    async with db.transaction(immediate=True) as conn:
+        await conn.execute("UPDATE account_security SET active_ban_id='ban', ban_started_at=1, ban_expires_at=9999999999, strikes=3 WHERE account_id=(SELECT account_id FROM users WHERE username='alice')")
+    monkeypatch.setattr(sub.device_svc, "reconcile_user", AsyncMock(side_effect=RuntimeError("failure")))
+    client = app.test_client()
+    root = {"Authorization": "secret"}
+    response = await client.post("/custom/api/user/security/lift", headers=root, json={"user": "alice"})
+    assert response.status_code == 202
+    assert (await response.get_json())["obj"]["reconciliation_pending"] is True
+    status = (await (await client.get("/custom/api/user/security?user=alice", headers=root)).get_json())["obj"]
+    assert status["banned"] is False
+    assert status["strikes"] == 3
+    assert status["reconciliation_pending"] is True
+
+
+async def test_device_mutation_reports_committed_audit_failure(
+    web_api: tuple[Quart, Database], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, db = web_api
+    sub = app.extensions["subscriptions"][0]
+    await db.set_auth_token("alice", "a" * 100)
+    device = (await sub.device_svc.list_devices("alice"))[1][0]["id"]
+    monkeypatch.setattr(sub.audit_svc, "audit", AsyncMock(side_effect=OSError("secret")))
+    client = app.test_client()
+    client.set_cookie("localhost", "auth_token", "a" * 100)
+    response = await client.post("/custom/webapi/devices/rename", json={"device": device, "label": "Tablet"})
+    assert response.status_code == 202
+    payload = await response.get_json()
+    assert payload["obj"]["committed"] is True
+    assert payload["obj"]["audit_pending"] is True
+    assert "secret" not in str(payload)
+    assert (await sub.device_svc.list_devices("alice"))[1][0]["label"] == "Tablet"
+
+
+async def test_device_reset_route_is_rate_limited(web_api: tuple[Quart, Database]) -> None:
+    app, db = web_api
+    await db.set_auth_token("alice", "a" * 100)
+    client = app.test_client()
+    client.set_cookie("localhost", "auth_token", "a" * 100)
+    for _ in range(3):
+        response = await client.post("/custom/webapi/devices/reset", json={"device": "missing"})
+        assert response.status_code == 404
+    response = await client.post("/custom/webapi/devices/reset", json={"device": "missing"})
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) > 0
+
+
 async def test_password_reset_without_authentication(web_api: tuple[Quart, Database]) -> None:
     app, db = web_api
     sub = app.extensions["subscriptions"][0]
@@ -807,7 +960,7 @@ async def test_login_uses_isolated_auth_token(web_api: tuple[Quart, Database]) -
     await login(client)
     response = await client.get("/custom/webapi/stats")
     assert response.status_code == 200
-    assert (await response.get_json())["obj"]["token"] == "a" * 40
+    assert {"token", "uuid", "link"}.isdisjoint((await response.get_json())["obj"])
 
 
 async def test_logout_invalidates_auth_token(web_api: tuple[Quart, Database]) -> None:

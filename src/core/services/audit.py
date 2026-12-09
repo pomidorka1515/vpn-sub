@@ -63,6 +63,8 @@ type AUDIT_VALUES = Literal[
     "device_mutation",
     "device_rename",
     "device_limit_update",
+    "security_ban_lift",
+    "security_strikes_clear",
     "user_refresh",
     "user_delete",
     "user_reset",

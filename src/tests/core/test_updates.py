@@ -22,6 +22,11 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio
 
 
+async def device_email(database: Database, username: str) -> str:
+    devices = await database.list_usage_devices()
+    return next(device["panel_email"] for device in devices if device["username"] == username)
+
+
 async def test_late_viewer_gets_new_batch_and_viewers_are_reference_counted(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -86,11 +91,12 @@ async def test_updates_batch_is_shared_and_identity_filtered(
     )
     await database.set_auth_token("alice", "a" * 100)
     await database.increment_usage("alice", regular=1234, whitelist=5678)
+    email = await device_email(database, "alice")
     panel = FakePanel(
-        clients=[make_panel_client("alice", [1], 10, 20, uuid="alice-id")],
-        post_payload={"success": True, "obj": ["alice"]},
+        clients=[make_panel_client(email, [1], 10, 20, uuid="alice-id")],
+        post_payload={"success": True, "obj": [email]},
     )
-    wl = FakePanel(name="wl", clients=[make_panel_client("alice", [1], 30, 40, uuid="alice-id")])
+    wl = FakePanel(name="wl", clients=[make_panel_client(email, [1], 30, 40, uuid="alice-id")])
     sub = await make_subscription(database, panels=[panel], whitelist_panel=wl)
     sub.update_svc.add_viewer("alice")
     records = AsyncMock(wraps=database.list_update_users)
@@ -125,8 +131,8 @@ async def test_updates_batch_is_shared_and_identity_filtered(
     assert info["time"] == 123
     assert info["fingerprint"] == "chrome"
     assert info["online"] is True
-    assert info["token"] == "alice-token"
-    assert info["link"].endswith("?token=alice-token")
+    assert {"token", "uuid", "link"}.isdisjoint(info)
+    assert "alice-token" not in frame.decode()
     assert "bob-token" not in frame.decode()
     assert "auth_token" not in info
     assert info["bandwidth"] == {
@@ -146,7 +152,9 @@ async def test_updates_batch_is_shared_and_identity_filtered(
         is None
     )
 
-    await database.set_user("alice", displayname="Updated", uuid="new-id", fingerprint="firefox")
+    await database.set_user("alice", displayname="Updated", fingerprint="firefox")
+    async with database.transaction(immediate=True) as conn:
+        await conn.execute("UPDATE devices SET uuid = 'new-id' WHERE panel_email = ?", (email,))
     assert await sub.update_svc.snapshot("alice") is snapshot
     clock[0] = 2
     updated = await sub.update_svc.snapshot("alice")
@@ -155,7 +163,7 @@ async def test_updates_batch_is_shared_and_identity_filtered(
     assert changed is not None
     info = json.loads(changed.removeprefix(b"data: "))
     assert info["displayname"] == "Updated"
-    assert info["uuid"] == "new-id"
+    assert "uuid" not in info
     assert info["fingerprint"] == "firefox"
     assert info["bandwidth"]["total"]["upload"] == 0
     assert info["bandwidth"]["wl_total"]["download"] == 0
@@ -184,7 +192,8 @@ async def test_updates_and_online_status_share_ttl_and_invalidation(
     await database.create_user(
         username="alice", uuid="alice-id", token="token", fingerprint="chrome", displayname="Alice"
     )
-    panel = FakePanel(post_payload={"success": True, "obj": ["alice", "foreign"]})
+    email = await device_email(database, "alice")
+    panel = FakePanel(post_payload={"success": True, "obj": [email, "foreign"]})
     sub = await make_subscription(database, panels=[panel])
     sub.update_svc.add_viewer("alice")
     clock = 100.0
@@ -215,7 +224,8 @@ async def test_updates_ignore_mismatched_traffic_and_unknown_online_users(
         username="alice", uuid="alice-id", token="token", fingerprint="chrome", displayname="Alice"
     )
     await database.set_auth_token("alice", "a" * 100)
-    client = make_panel_client("alice", [1], 10, 20, uuid="alice-id")
+    email = await device_email(database, "alice")
+    client = make_panel_client(email, [1], 10, 20, uuid="alice-id")
     assert client.traffic is not None
     panel = FakePanel(
         clients=[replace(client, traffic=replace(client.traffic, email="other"))],
@@ -237,7 +247,8 @@ async def test_updates_accept_blank_bulk_traffic_uuid(database: Database) -> Non
     await database.create_user(
         username="alice", uuid="alice-id", token="token", fingerprint="chrome", displayname="Alice"
     )
-    client = make_panel_client("alice", [1], up=10, down=20, uuid="alice-id")
+    email = await device_email(database, "alice")
+    client = make_panel_client(email, [1], up=10, down=20, uuid="alice-id")
     assert client.traffic is not None
     panel = FakePanel(clients=[replace(client, traffic=replace(client.traffic, uuid=""))])
     sub = await make_subscription(database, panels=[panel])
@@ -247,21 +258,55 @@ async def test_updates_accept_blank_bulk_traffic_uuid(database: Database) -> Non
     assert snapshot.totals["alice"] == [10, 20, 0, 0]
 
 
-async def test_updates_sum_matching_duplicate_panel_rows(database: Database) -> None:
+async def test_updates_reject_conflicting_duplicate_panel_rows(database: Database) -> None:
     await database.create_user(
         username="alice", uuid="alice-id", token="token", fingerprint="chrome", displayname="Alice"
     )
+    email = await device_email(database, "alice")
     panel = FakePanel(
         clients=[
-            make_panel_client("alice", [1], 10, 20, uuid="alice-id"),
-            make_panel_client("alice", [2], 30, 40, uuid="alice-id"),
-            make_panel_client("alice", [3], 50, 60, uuid="old-id"),
+            make_panel_client(email, [1], 10, 20, uuid="alice-id"),
+            make_panel_client(email, [2], 30, 40, uuid="alice-id"),
+            make_panel_client(email, [3], 50, 60, uuid="old-id"),
         ]
     )
     sub = await make_subscription(database, panels=[panel])
     sub.update_svc.add_viewer("alice")
+    with pytest.raises(PanelUnavailableError, match="Conflicting duplicate"):
+        await sub.update_svc.snapshot("alice")
+
+
+async def test_updates_sum_device_slots_without_exposing_credentials(database: Database) -> None:
+    await database.create_user(
+        username="alice", uuid="id-1", token="secret-1", fingerprint="chrome", displayname="Alice"
+    )
+    await database.create_user(
+        username="bob", uuid="id-b", token="secret-b", fingerprint="chrome", displayname="Bob"
+    )
+    await database.set_auth_token("alice", "a" * 100)
+    first = await device_email(database, "alice")
+    other = await device_email(database, "bob")
+    async with database.transaction(immediate=True) as conn:
+        await conn.execute(
+            "INSERT INTO devices(id, account_id, label, panel_email, token, uuid, created_at, updated_at) "
+            "SELECT 'second', account_id, 'Tablet', 'slot-2', 'secret-2', 'id-2', 1, 1 FROM users WHERE username = 'alice'"
+        )
+    panel = FakePanel(
+        clients=[make_panel_client(first, [1], 10, 20, uuid="id-1"),
+                 make_panel_client("slot-2", [1], 30, 40, uuid="id-2"),
+                 make_panel_client(other, [1], 100, 200, uuid="id-b")],
+        post_payload={"success": True, "obj": ["slot-2"]},
+    )
+    sub = await make_subscription(database, panels=[panel])
+    sub.update_svc.add_viewer("alice")
     snapshot = await sub.update_svc.snapshot("alice")
-    assert snapshot.totals["alice"] == [40, 60, 0, 0]
+    frame = snapshot.authorized_frame("alice", "a" * 100)
+    assert frame is not None
+    info = json.loads(frame.removeprefix(b"data: "))
+    assert info["online"] is True
+    assert info["bandwidth"]["total"] == {"upload": 40, "download": 60, "total": 100}
+    assert {"token", "uuid", "link"}.isdisjoint(info)
+    assert "secret" not in frame.decode()
 
 
 async def test_updates_failure_and_cancellation_are_shared(

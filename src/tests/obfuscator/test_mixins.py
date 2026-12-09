@@ -1054,6 +1054,14 @@ async def test_real_folded_apis_http_auth_validation_permissions_and_cache_heade
         stats = await client.get("/sub/webapi/stats")
         assert stats.status_code == 200
         assert stats.headers["Cache-Control"] == "no-store"
+        assert {"token", "uuid", "link"}.isdisjoint((await stats.get_json())["obj"])
+        devices = await client.get("/sub/webapi/devices")
+        assert devices.status_code == 200
+        device_id = (await devices.get_json())["obj"]["devices"][0]["id"]
+        link = await client.get(f"/sub/webapi/devices/link?device={device_id}")
+        assert link.status_code == 200
+        assert link.headers["Cache-Control"] == "no-store"
+        assert (await client.get(prefix + "/user/devices?user=alice", headers=headers)).status_code == 403
         register = await client.post("/sub/webapi/register", json={})
         assert register.status_code == 403
         await admin.live_state.close()

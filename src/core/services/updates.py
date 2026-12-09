@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
 from app_runtime.tasks import TaskRegistry
-from custom_types import UserInfo, UserInfoBandwidth, UserInfoBandwidthTotal
+from custom_types import AccountInfo, UserInfoBandwidth, UserInfoBandwidthTotal
+from errors import PanelUnavailableError
 from util import compare
 
 from ..common import BaseService
@@ -41,11 +42,8 @@ class UpdateSnapshot:
         frame = self.frames.get(username)
         if frame is None:
             up, down, wl_up, wl_down = self.totals.get(username, (0, 0, 0, 0))
-            info = UserInfo(
-                token=user["token"],
-                link=f"{self.link_prefix}{user['token']}",
+            info = AccountInfo(
                 displayname=user["displayname"],
-                uuid=user["uuid"],
                 fingerprint=user["fingerprint"],
                 enabled=bool(user["enabled"]),
                 wl_enabled=bool(user["enabled_wl"]),
@@ -129,27 +127,40 @@ class UpdateService(BaseService):
         covered = frozenset(self._viewers)
         users = {user["username"]: user for user in await self.db.list_update_users(covered)}
         totals: dict[str, list[int]] = {}
+        devices = await self.db.list_usage_devices()
         for panel, rows in zip(self.panels, clients, strict=True):
             offset = 2 if panel is self.whitelist_panel else 0
-            for email, user in users.items():
+            for device in devices:
+                username, email = device["username"], device["panel_email"]
+                if username not in users:
+                    continue
+                accepted: set[tuple[int, int]] = set()
                 for _, uuid, traffic_email, traffic_uuid, up, down in rows.all_by_email.get(
                     email, ()
                 ):
                     if (
-                        uuid == user["uuid"]
-                        and traffic_uuid == user["uuid"]
+                        uuid == device["uuid"]
+                        and traffic_uuid == device["uuid"]
                         and traffic_email == email
                     ):
-                        total = totals.setdefault(email, [0, 0, 0, 0])
-                        total[offset] += up
-                        total[offset + 1] += down
-        conf = self.cfg.view()
+                        accepted.add((up, down))
+                if len(accepted) > 1:
+                    raise PanelUnavailableError("Conflicting duplicate client counters") from None
+                if accepted:
+                    up, down = accepted.pop()
+                    total = totals.setdefault(username, [0, 0, 0, 0])
+                    total[offset] += up
+                    total[offset + 1] += down
         return UpdateSnapshot(
             users,
             {},
             totals,
-            frozenset(name for name in users if name in online[0]),
-            f"{conf['domain']}/{conf['uri'].strip('/')}?token=",
+            frozenset(
+                d["username"]
+                for d in devices
+                if d["username"] in users and d["panel_email"] in online[0]
+            ),
+            "",
             covered,
         )
 

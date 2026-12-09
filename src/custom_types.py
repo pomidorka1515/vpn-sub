@@ -16,6 +16,7 @@ else:
     _InboundValue = object
 
 __all__ = [
+    "AccountInfo",
     "AppStats",
     "ApplyBonusCodeObject",
     "BandwidthInfo",
@@ -133,8 +134,6 @@ class SweepUser(TypedDict):
 
 
 class UpdateUser(SweepUser):
-    uuid: str
-    token: str
     auth_token: str | None
     auth_token_expires_at: int | None
     fingerprint: str
@@ -142,6 +141,8 @@ class UpdateUser(SweepUser):
 
 
 class UserRecord(UpdateUser):
+    uuid: str
+    token: str
     device_limit: int
     panel_email: NotRequired[str]
     device_id: NotRequired[str]
@@ -487,6 +488,17 @@ class UserInfoBandwidth:
     wl_monthly: int | float
     limit: int
     wl_limit: int
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class AccountInfo:
+    displayname: str
+    fingerprint: str
+    enabled: bool
+    wl_enabled: bool
+    time: int
+    online: bool
+    bandwidth: UserInfoBandwidth
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

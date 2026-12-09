@@ -84,10 +84,8 @@ Response (success):
     "msg": "Created",  
     "obj": {  
         "username": "", // internal username (web_xxxxx)  
-        "token": "", // subscription token  
-        "uuid": "", // user UUID  
-        "fingerprint": "", // assigned TLS fingerprint  
-        "displayname": "" // sanitized display name  
+        "fingerprint": "", // assigned TLS fingerprint
+        "limit": 0, "wl_limit": 0, "time": 0
     }  
 }  
 ```  
@@ -189,10 +187,7 @@ Response (success):
     "success": true,  
     "msg": null,  
     "obj": {  
-        "token": "", // str, subscription token  
-        "link": "", // str, full subscription link  
         "displayname": "", // str  
-        "uuid": "", // str  
         "fingerprint": "", // str, TLS fingerprint  
         "enabled": true, // bool, account active  
         "wl_enabled": true, // bool, active on whitelist locations  
@@ -233,39 +228,47 @@ Response (success): HTTP 200, `Content-Type: text/event-stream`, `Cache-Control:
 The first successful sample sends the current account state. Each subsequent changed sample sends one complete JSON object as `data: {...}\n\n`; unchanged samples send nothing. The object uses the `/stats` `obj` schema directly, without the `success`/`msg`/`obj` envelope:  
   
 ```text
-data: {"token":"subscription-token","link":"https://example.test/sub?token=subscription-token","displayname":"Alice","uuid":"account-uuid","fingerprint":"chrome","enabled":true,"wl_enabled":true,"time":0,"online":false,"bandwidth":{"total":{"upload":1000,"download":2000,"total":3000},"wl_total":{"upload":100,"download":200,"total":300},"monthly":3000,"wl_monthly":300,"limit":10,"wl_limit":5}}
+data: {"displayname":"Alice","fingerprint":"chrome","enabled":true,"wl_enabled":true,"time":0,"online":false,"bandwidth":{"total":{"upload":1000,"download":2000,"total":3000},"wl_total":{"upload":100,"download":200,"total":300},"monthly":3000,"wl_monthly":300,"limit":10,"wl_limit":5}}
 
 ```
   
-Fields include online status, subscription link, expiry (`time`, Unix seconds; 0 means unlimited), regular/whitelist enabled status, regular/whitelist total upload and download bytes, monthly used bytes and quotas in decimal GB, display name, UUID, fingerprint and subscription token. Monthly usage comes from SQLite's bandwidth watcher accounting; this stream does not run quota mutations or force watcher jobs.    
+The stream does not include device credentials.
 Authentication and rate-limit failures before streaming use the normal JSON error responses and HTTP status codes.  
   
 ---  
   
-### POST /reset  
-Description: Reset your internal UUID and subscription token. Invalidates your auth_token; log in again.  
-Rate limit: 3  
-Authentication: cookie  
-Body: none  
-Response (success):  
-```jsonc  
-// HTTP 200  
-{  
-    "success": true,  
-    "msg": null,  
-    "obj": {  
-        "uuid": "", // str, new UUID  
-        "token": "" // str, new token  
-    }  
-}  
-```  
-Response (error):  
-```jsonc  
-// HTTP 404  
-{"success": false, "msg": "Unknown username", "obj": null}  
-// HTTP 502  
-{"success": false, "msg": "Panel rejected UUID update", "obj": null}  
-```  
+### Devices and security
+
+All routes require the `auth_token` cookie. Rate limits are requests per minute.
+`device` is the ID from `GET /devices` and must belong to the authenticated user.
+
+| Route | Request | Success `obj` | Limit |
+| --- | --- | --- | --- |
+| `GET /devices` | none | `{limit, devices: [{id, label, state, created_at, updated_at, client, platform, last_fetch_at}]}` | 30 |
+| `POST /devices/create` | `{label}` | HTTP 201 `{id}` | 5 |
+| `POST /devices/rename` | `{device, label}` | `null` | 10 |
+| `POST /devices/reset` | `{device}` | `null` | 3 |
+| `POST /devices/delete` | `{device}` | `null` | 3 |
+| `GET /devices/link?device=ID` | none | `{link}` | 20 |
+| `GET /devices/qr?device=ID&lang=en&happ=1` | optional `lang` (`en` or `ru`) and `happ` | PNG | 20 |
+| `GET /security` | none | security status below | 30 |
+
+Device names are 1–128 characters, not blank, and cannot contain control characters.
+The limit is per account; `0` means unlimited. Reset rotates only the selected
+device and keeps the login session. Deleting the last device or creating above
+the limit returns 409. Established connections can persist after reset or deletion.
+Links and QR responses use `Cache-Control: no-store`. Client and platform are
+untrusted fetch metadata; `null` means unknown. Timestamps are Unix seconds.
+
+Security status: `{banned, ban_started_at, ban_expires_at, strikes,
+last_violation_at, reason, offending_device_id, reconciliation_pending}`.
+Nullable fields are `null` when unavailable. A pending panel operation may return
+502 or 503; retry/recovery must complete before the device becomes usable.
+If a mutation commits but its audit write fails, HTTP 202 returns
+`obj.committed: true` and `obj.audit_pending: true`; do not retry that mutation.
+
+The old `/reset` and `/qr` endpoints and credential fields in `/stats` and
+`/updates` are removed. List devices, then select an ID explicitly.
   
 ---  
   
@@ -416,18 +419,6 @@ Authentication: cookie (must be a live session)
 Args:  
     username: Required username to validate.  
 No registration code is needed. Success responses and missing-username errors have the same shape as `GET /validate`; a missing, invalid, or expired session returns HTTP 401.  
-  
----  
-  
-### GET /qr  
-Description: Generate a QR code of your subscription link.  
-Rate limit: 80  
-Authentication: cookie  
-Params:  
-    happ: if 1, append happ://add/ to the start of the link  
-Response (success):  
-**Returns an image (PNG)**. Be careful.  
-`HTTP 200`, Mimetype: `image/png`  
   
 ---  
   

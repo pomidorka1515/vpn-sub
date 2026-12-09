@@ -20,13 +20,18 @@ The first admin UI tab, **Administrators**, manages two independent lists: admin
 | `auth.read.accounts`, `auth.read.tokens` | List account/key metadata and permissions; never secrets. |  
 | `auth.create.accounts`, `auth.create.tokens` | Create the corresponding identity type; requires its `auth.read.*` leaf. |  
 | `auth.update.accounts`, `auth.update.tokens` | Edit/delete the corresponding type; key editing includes rotation. Requires its read leaf. There is no separate delete permission. |  
-| `user.read` | List/info/history and fingerprints, including subscription credentials. |  
+| `user.read` | List/info/history and fingerprints, without device credentials. |
 | `user.edit.displayname` | Edit display name. Requires `user.read`. |  
 | `user.edit.username` | Rename an existing external web login (`new_username`). Requires `user.read`. |  
 | `user.edit.fingerprint`, `user.edit.time` | Edit client fingerprint / expiry timestamp. Require `user.read`. |  
 | `user.edit.bandwidth.monthly.used`, `user.edit.bandwidth.monthly.limit` | Edit regular monthly used bytes / quota in GB. Require `user.read`. |  
 | `user.edit.bandwidth.wl_monthly.used`, `user.edit.bandwidth.wl_monthly.limit` | Edit whitelist monthly used bytes / quota in GB. Require `user.read`. |  
-| `user.reset`, `user.password_reset`, `user.delete`, `user.create` | Reset subscription credentials, issue a web-password reset link, delete, or create users. Each requires `user.read`. Creation authorizes the initial credentials, expiry and quotas; it does not require separate edit permissions. |  
+| `user.reset` | Legacy grant; does not authorize device resets. Requires `user.read`. |
+| `user.password_reset`, `user.delete`, `user.create` | Issue a web-password reset link, delete, or create users. Each requires `user.read`. |
+| `user.devices.read` | List device metadata; requires `user.read`. |
+| `user.devices.link` | Reveal device links and QR codes; requires `user.read`. |
+| `user.devices.create`, `user.devices.rename`, `user.devices.reset`, `user.devices.delete`, `user.devices.limit` | Manage devices or limits; each requires `user.read`. |
+| `user.security.read`, `user.security.lift`, `user.security.clear_strikes` | Inspect security state, lift a ban, or clear strikes; each requires `user.read`. |
 | `code.read` | List and inspect codes. |  
 | `code.add.bonus`, `code.add.register`, `code.delete` | Create bonus/registration codes or delete codes. Require `code.read`. |  
 | `audit.read` | Read audit logs; logs can contain sensitive operational details. |  

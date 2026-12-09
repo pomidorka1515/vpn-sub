@@ -73,7 +73,7 @@ class CodeService(BaseService):
         await self.audit_svc.audit_committed(
             name="user_consume_code",
             info=asdict(result),
-            result=asdict(result),
+            result={"username": username},
         )
         return result
 

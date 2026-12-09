@@ -58,6 +58,39 @@ def test_every_permission_has_localized_tooltips(language: Config[LangConfig]) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "body", "permission"),
+    [
+        ("GET", "/user/devices?user=alice", None, "user.devices.read"),
+        ("GET", "/user/devices/link?user=alice&device=x", None, "user.devices.link"),
+        ("GET", "/user/devices/qr?user=alice&device=x", None, "user.devices.link"),
+        ("POST", "/user/devices/create", {"user": "alice", "label": "Phone"}, "user.devices.create"),
+        ("POST", "/user/devices/rename", {"user": "alice", "device": "x", "label": "Phone"}, "user.devices.rename"),
+        ("POST", "/user/devices/reset", {"user": "alice", "device": "x"}, "user.devices.reset"),
+        ("POST", "/user/devices/delete", {"user": "alice", "device": "x"}, "user.devices.delete"),
+        ("POST", "/user/devices/limit", {"user": "alice", "limit": 2}, "user.devices.limit"),
+        ("GET", "/user/security?user=alice", None, "user.security.read"),
+        ("POST", "/user/security/lift", {"user": "alice"}, "user.security.lift"),
+        ("POST", "/user/security/clear-strikes", {"user": "alice"}, "user.security.clear_strikes"),
+    ],
+)
+async def test_old_user_permissions_do_not_authorize_device_or_security_routes(
+    admin_api: tuple[Quart, Subscription], method: str, path: str,
+    body: dict[str, object] | None, permission: str,
+) -> None:
+    app, _ = admin_api
+    client = app.test_client()
+    _, token = await create_key(client, ["user.read", "user.reset"])
+    headers = {"Authorization": token}
+    if method == "GET":
+        response = await client.get(PREFIX + path, headers=headers)
+    else:
+        response = await client.post(PREFIX + path, headers=headers, json=body)
+    assert response.status_code == 403
+    assert (await response.get_json())["obj"]["required_permission"] == permission
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["accounts", "tokens"])
 async def test_duplicate_identity_names_return_conflict_without_mutation(
     admin_api: tuple[Quart, Subscription], kind: str

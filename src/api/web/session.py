@@ -127,7 +127,10 @@ class AsyncSessionRoutes(AsyncWebApiMixin):
             ext_username=raw_username,
             ext_password=raw_password,
         )
-        return ok("Created", 201, obj=asdict(result))
+        data = asdict(result)
+        data.pop("token")
+        data.pop("uuid")
+        return ok("Created", 201, obj=data)
 
     @requires_fields_strict(("username", str), ("password", str))
     async def login(self) -> ResponseType:

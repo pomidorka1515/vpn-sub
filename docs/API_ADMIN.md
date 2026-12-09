@@ -261,42 +261,34 @@ Response (success):
   
 ---  
   
-### POST /api/user/reset  
-Description: Reset a user's token and UUID.  
-Authentication: header  
-Body:  
-```jsonc  
-{  
-    "user": "" // str, internal username (required)  
-}  
-```  
-Response (success):  
-```jsonc  
-// HTTP 200  
-{  
-    "success": true,  
-    "msg": null,  
-    "obj": {  
-        "uuid": "",  // str, new UUID  
-        "token": ""  // str, new token  
-    }  
-}  
-```  
-Response (error):  
-```jsonc  
-// HTTP 404  
-{  
-	"success": false,  
-	"msg": "Unknown username",  
-	"obj": null  
-}  
-// HTTP 502  
-{  
-	"success": false,  
-	"msg": "Panel rejected UUID update",  
-	"obj": null  
-}  
-```  
+### Devices and security
+
+All routes require admin authorization and `user.read` plus the listed permission.
+`user` is the internal username; `device` is an ID from the device list. Rate
+limits are requests per minute. See [public device contracts](API.md#devices-and-security)
+for response fields, limits and error semantics.
+
+| Route | Request | Permission | Success `obj` | Limit |
+| --- | --- | --- | --- | --- |
+| `GET /api/user/devices?user=NAME` | none | `user.devices.read` | `{limit, devices}` | 30 |
+| `POST /api/user/devices/create` | `{user, label}` | `user.devices.create` | HTTP 201 `{id}` | 5 |
+| `POST /api/user/devices/rename` | `{user, device, label}` | `user.devices.rename` | `null` | 10 |
+| `POST /api/user/devices/reset` | `{user, device}` | `user.devices.reset` | `null` | 3 |
+| `POST /api/user/devices/delete` | `{user, device}` | `user.devices.delete` | `null` | 3 |
+| `GET /api/user/devices/link?user=NAME&device=ID` | none | `user.devices.link` | `{link}` | 20 |
+| `GET /api/user/devices/qr?user=NAME&device=ID` | optional `lang`, `happ` | `user.devices.link` | PNG | 20 |
+| `POST /api/user/devices/limit` | `{user, limit}` | `user.devices.limit` | `null` | 10 |
+| `GET /api/user/security?user=NAME` | none | `user.security.read` | security status | 30 |
+| `POST /api/user/security/lift` | `{user}` | `user.security.lift` | `{reconciliation_pending}` | 5 |
+| `POST /api/user/security/clear-strikes` | `{user}` | `user.security.clear_strikes` | `null` | 5 |
+
+Limit is an integer from 0 to 9223372036854775807; 0 means unlimited. Lowering
+it does not remove devices. Lifting a ban does not clear strikes; clearing strikes
+does not lift a ban. Lift returns 202 when panel reconciliation remains pending.
+Links and QR responses use `Cache-Control: no-store`.
+
+The old `/api/user/reset` route and credentials in `/api/user/info` are removed.
+Select a device explicitly to reset or reveal its link.
   
 ---  
   
@@ -324,7 +316,7 @@ Response (success):
 ```  
 `updated` lists supplied editable fields in the order shown above; `new_username` is reported as `username`. Supplying the current value still lists the field; no optional fields yields `updated: []`. Strings cannot be null. Names use the same sanitization as user creation; empty names after sanitization are rejected. Limits use decimal GB (1 GB = 1,000,000,000 bytes); usage uses bytes, not GB. Numeric values follow the existing integer semantics (integer strings and integral floats accepted, booleans and fractional values rejected). Limits are bounded by `(2**63 - 1) // 10**9`, usage and time by `2**63 - 1`. Send large timestamps as decimal strings when using JavaScript to avoid loss of integer precision. User info includes `time_exact`, the exact decimal string representation of `time`. The web calendar supports years through 9999; timestamps outside its range are preserved unless edited.  
 `new_username` only renames an existing external username; it does not create an external account. If the user has no external username, supplying `new_username` fails the entire update with HTTP 404 (`Unknown external username`). Other supported fields can be updated without an external account.  
-All-time bandwidth and historical snapshots are never changed. Passwords, tokens, UUIDs and all other unsupported fields are rejected; use `/api/user/reset` to rotate token/UUID. Changes are recorded as audit action `user_edit`, with the internal username in both `username` and `user`, and supplied values. Quota enforcement continues through the existing background watcher.  
+All-time bandwidth and historical snapshots are never changed. Passwords, tokens, UUIDs and all other unsupported fields are rejected; use `/api/user/devices/reset` to rotate a device. Changes are recorded as audit action `user_edit`, with the internal username in both `username` and `user`, and supplied values. Quota enforcement continues through the existing background watcher.
 Errors: HTTP 400 for missing/invalid fields or unsupported keys; HTTP 404 for an unknown internal username or an attempt to rename a nonexistent external username; HTTP 409 for a duplicate external username or a user awaiting recovery. Validation, missing-user and uniqueness failures leave all fields unchanged. HTTP 401 for missing/invalid admin authorization. If the update commits but audit writing fails, HTTP 202 returns `obj: {"committed": true, "audit_pending": true, "updated": [...]}`; do not retry the mutation.  
   
 ---  

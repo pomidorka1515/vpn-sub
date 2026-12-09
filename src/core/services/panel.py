@@ -529,8 +529,8 @@ class PanelService(BaseService):
     ) -> OnlineStatus:
         self.require_panels()
         users, health = await self.unfiltered_onlines(work=work, fresh=fresh)
-        known = await self.db.usernames()
-        users = {user: None for user in users if user in known}
+        devices = await self.db.list_usage_devices()
+        users = {device["username"]: None for device in devices if device["panel_email"] in users}
         if new:
             exts = await self.db.username_exts()
             return OnlineStatus({user: exts.get(user) for user in users}, dict(health))

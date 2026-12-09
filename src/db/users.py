@@ -136,9 +136,9 @@ class UsersMixin(ConnectionMixin):
             return [
                 cast(UpdateUser, dict(row))
                 for row in await conn.rows(
-                    "SELECT username, uuid, enabled, enabled_time, enabled_wl, admin_disabled, "
+                    "SELECT username, account_id, enabled, enabled_time, enabled_wl, admin_disabled, "
                     "admin_disabled_wl, expires_at, bw_limit_gb, bw_used, wl_limit_gb, wl_used, "
-                    "token, auth_token, auth_token_expires_at, fingerprint, displayname "
+                    "auth_token, auth_token_expires_at, fingerprint, displayname "
                     "FROM users WHERE username IN (SELECT value FROM json_each(?))",
                     (json.dumps(list(names)),),
                 )

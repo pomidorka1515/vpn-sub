@@ -3,14 +3,14 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from quart import g, request
+from quart import g, make_response, request, send_file  # pyright: ignore[reportUnknownVariableType]
 
 from api.admin._base import AsyncAdminApiMixin
 from api.admin._numeric import MAX_GB, SQLITE_MAX_INT, bounded_int
 from api.common import Route
 from api.decorators import requires_admin_auth, requires_args, requires_fields_strict
-from custom_types import UserUpdateFields
-from util import err, ok, parse_bool
+from custom_types import JsonifyValue, UserUpdateFields
+from util import err, make_qr, ok, parse_bool
 
 if TYPE_CHECKING:
     from api.common import ResponseType
@@ -26,7 +26,17 @@ class AsyncUserRoutes(AsyncAdminApiMixin):
         Route("POST", "/api/user/delete", "user_delete"),
         Route("POST", "/api/user/refresh", "user_refresh"),
         Route("GET", "/api/user/onlines", "user_onlines"),
-        Route("POST", "/api/user/reset", "user_reset"),
+        Route("GET", "/api/user/devices", "admin_devices", 30),
+        Route("POST", "/api/user/devices/create", "admin_device_create", 5),
+        Route("POST", "/api/user/devices/rename", "admin_device_rename", 10),
+        Route("POST", "/api/user/devices/reset", "admin_device_reset", 3),
+        Route("POST", "/api/user/devices/delete", "admin_device_delete", 3),
+        Route("GET", "/api/user/devices/link", "admin_device_link", 20),
+        Route("GET", "/api/user/devices/qr", "admin_device_qr", 20),
+        Route("POST", "/api/user/devices/limit", "admin_device_limit", 10),
+        Route("GET", "/api/user/security", "admin_security_status", 30),
+        Route("POST", "/api/user/security/lift", "admin_security_lift", 5),
+        Route("POST", "/api/user/security/clear-strikes", "admin_security_clear", 5),
         Route("POST", "/api/user/password-reset", "user_password_reset"),
         Route("POST", "/api/user/update", "user_update"),
         Route("GET", "/api/user/history", "user_history"),
@@ -60,7 +70,7 @@ class AsyncUserRoutes(AsyncAdminApiMixin):
     async def user_info(self) -> ResponseType:
         username = request.args["user"]
         pretty = request.args.get("beautify", "").lower() in {"1", "true", "yes"}
-        x = await self.sub.business_svc.get_info(username=username, pretty=pretty)
+        x = await self.sub.business_svc.get_account_info(username=username, pretty=pretty)
         info = asdict(x)
         info["time_exact"] = str(x.time)
         if not pretty:
@@ -172,12 +182,89 @@ class AsyncUserRoutes(AsyncAdminApiMixin):
         return ok(obj={"users": status.users, "panel_health": status.panel_health})
 
     @requires_admin_auth
+    @requires_args("user")
+    async def admin_devices(self) -> ResponseType:
+        limit, devices = await self.sub.device_svc.list_devices(request.args["user"])
+        return ok(obj={"limit": limit, "devices": cast(JsonifyValue, devices)})
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str), ("label", str))
+    async def admin_device_create(self) -> ResponseType:
+        device_id = await self.sub.device_svc.create_device(g.json_obj["user"], g.json_obj["label"])
+        return ok("Created", 201, obj={"id": device_id})
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str), ("device", str), ("label", str))
+    async def admin_device_rename(self) -> ResponseType:
+        await self.sub.device_svc.rename_device(
+            g.json_obj["user"], g.json_obj["device"], g.json_obj["label"]
+        )
+        return ok()
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str), ("device", str))
+    async def admin_device_reset(self) -> ResponseType:
+        await self.sub.device_svc.reset_device(g.json_obj["user"], g.json_obj["device"])
+        return ok()
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str), ("device", str))
+    async def admin_device_delete(self) -> ResponseType:
+        await self.sub.device_svc.delete_device(g.json_obj["user"], g.json_obj["device"])
+        return ok()
+
+    @requires_admin_auth
+    @requires_args("user", "device")
+    async def admin_device_link(self) -> ResponseType:
+        link = await self.sub.device_svc.get_link(request.args["user"], request.args["device"])
+        response, status = ok(obj={"link": link})
+        response.headers["Cache-Control"] = "no-store"
+        return response, status
+
+    @requires_admin_auth
+    @requires_args("user", "device")
+    async def admin_device_qr(self) -> ResponseType:
+        link = await self.sub.device_svc.get_link(request.args["user"], request.args["device"])
+        lang = request.args.get("lang", "en")
+        if lang not in {"en", "ru"}:
+            lang = "en"
+        link += f"&lang={lang}"
+        if parse_bool(request.args.get("happ")):
+            link = f"happ://add/{link}"
+        try:
+            buf = await self.sub.res.offloads.rendering.run(make_qr, link)
+        except ValueError:
+            return err("Invalid request", 400)
+        response = await make_response(await send_file(buf, mimetype="image/png"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str), ("limit", int))
+    async def admin_device_limit(self) -> ResponseType:
+        await self.sub.device_svc.set_device_limit(g.json_obj["user"], g.json_obj["limit"])
+        return ok()
+
+    @requires_admin_auth
+    @requires_args("user")
+    async def admin_security_status(self) -> ResponseType:
+        return ok(obj=await self.sub.device_svc.security_status(request.args["user"]))
+
+    @requires_admin_auth
     @requires_fields_strict(("user", str))
-    async def user_reset(self) -> ResponseType:
-        content = g.json_obj
-        username: str = content.get("user")
-        x = await self.sub.business_svc.reset_user(username)
-        return ok(obj=asdict(x))
+    async def admin_security_lift(self) -> ResponseType:
+        reconciled = await self.sub.device_svc.lift_ban(g.json_obj["user"])
+        return ok(
+            "Ban lifted" if reconciled else "Reconciliation pending",
+            200 if reconciled else 202,
+            obj={"reconciliation_pending": not reconciled},
+        )
+
+    @requires_admin_auth
+    @requires_fields_strict(("user", str))
+    async def admin_security_clear(self) -> ResponseType:
+        await self.sub.device_svc.clear_strikes(g.json_obj["user"])
+        return ok()
 
     @requires_admin_auth
     @requires_fields_strict(("username", str))

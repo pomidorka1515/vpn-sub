@@ -99,6 +99,8 @@ async def test_update_every_field_atomically(
         "ext_username": "renamed",
         "displayname": "Updated",
         "expires_at": 1234567890,
+        "enabled": 0,
+        "enabled_time": 0,
         "bw_limit_gb": 10,
         "bw_used": 123456789,
         "wl_limit_gb": 20,
