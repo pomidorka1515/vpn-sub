@@ -35,6 +35,17 @@ class CommonUserService(BaseService):
     async def user_by_token(self, token: str) -> UserRecord | None:
         return await self.db.user_by_token(token) if valid_subscription_token(token) else None
 
+    async def record_subscription_fetch(
+        self,
+        token: str,
+        device_id: str,
+        generation: int,
+        client: str | None,
+        platform: str | None,
+        now: int,
+    ) -> None:
+        await self.db.record_subscription_fetch(token, device_id, generation, client, platform, now)
+
     async def get_user_state(self, username: str) -> UserRecord:
         return await self.user(username)
 

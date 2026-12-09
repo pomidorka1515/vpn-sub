@@ -11,6 +11,7 @@ from weakref import WeakKeyDictionary
 
 from quart import Response
 
+from loggers import Logger
 from util import err
 
 from .browser import _browser_strings
@@ -24,6 +25,9 @@ __all__ = ["get_subscription", "invalidate_tokens"]
 
 _SUBSCRIPTION_CACHE_TTL = 5.0
 _SUBSCRIPTION_CACHE_SIZE = 256
+_FETCH_INTERVAL = 60.0
+_FETCH_CACHE_SIZE = 1024
+_log = Logger("subscription")
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +42,70 @@ class _CachedResponse:
 _subscription_cache: WeakKeyDictionary[
     object, OrderedDict[tuple[str, str, str], _CachedResponse]
 ] = WeakKeyDictionary()
+_fetch_times: WeakKeyDictionary[object, OrderedDict[tuple[str, int], float]] = WeakKeyDictionary()
+
+
+def _client_metadata(ua: str) -> tuple[str | None, str | None]:
+    # Store fixed labels only: user agents are untrusted and may contain secrets.
+    text = ua[:1024].lower()
+    client = next(
+        (
+            name
+            for marker, name in (
+                ("happ/", "Happ"),
+                ("v2rayng", "v2rayNG"),
+                ("v2rayn", "v2rayN"),
+                ("hiddify", "Hiddify"),
+                ("streisand", "Streisand"),
+                ("sing-box", "sing-box"),
+            )
+            if marker in text
+        ),
+        None,
+    )
+    platform = next(
+        (
+            name
+            for marker, name in (
+                ("android", "Android"),
+                ("iphone", "iOS"),
+                ("ipad", "iOS"),
+                ("ios", "iOS"),
+                ("windows", "Windows"),
+                ("macintosh", "macOS"),
+                ("mac os", "macOS"),
+                ("linux", "Linux"),
+            )
+            if marker in text
+        ),
+        None,
+    )
+    return client, platform
+
+
+async def _record_fetch(obj: Subscription, token: str, user: UserRecord, ua: str) -> bool:
+    device_id = user.get("device_id")
+    generation = user.get("device_generation")
+    if device_id is None or generation is None:
+        return False
+    key = (device_id, generation)
+    times = _fetch_times.setdefault(obj, OrderedDict())
+    now = time.monotonic()
+    if now - times.get(key, float("-inf")) < _FETCH_INTERVAL:
+        return False
+    times[key] = now
+    times.move_to_end(key)
+    while len(times) > _FETCH_CACHE_SIZE:
+        times.popitem(last=False)
+    client, platform = _client_metadata(ua)
+    try:
+        await obj.user_svc.record_subscription_fetch(
+            token, device_id, generation, client, platform, int(time.time())
+        )
+    except Exception:
+        # Keep the throttle after failure too, avoiding a write/log storm.
+        _log.error("subscription fetch metadata update failed")
+    return True
 
 
 def invalidate_tokens(obj: Subscription, tokens: set[str]) -> None:
@@ -55,6 +123,8 @@ def _authority(user: UserRecord) -> tuple[object, ...]:
         for field in (
             "account_id",
             "username",
+            "device_id",
+            "device_generation",
             "uuid",
             "fingerprint",
             "displayname",
@@ -198,6 +268,12 @@ async def get_subscription(
         return _private_response(*err("Invalid token.", 401))
     if browser:
         return await _browser_response(obj, lang, dashboard=True)
+    # Browser landing pages are not subscription fetches. A metadata write can
+    # yield to revocation, so reauthorize before using a cached response.
+    if await _record_fetch(obj, token, user, ua):
+        current = await obj.user_svc.user_by_token(token)
+        if current is None or _authority(current) != _authority(user):
+            return _private_response(*err("Subscription changed; fetch again.", 401))
     cached = _cached_response(obj, cache_key, user)
     if cached is not None:
         return cached

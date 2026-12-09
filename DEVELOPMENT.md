@@ -203,6 +203,17 @@ SQLite, Redis, panel clients, `Subscription` recovery, watcher baseline/snapshot
 - `frontend/`: frontend sources, tooling and generated runtime resources. `docs/`: [public API](docs/API.md),
   [admin API](docs/API_ADMIN.md), [audit](docs/AUDIT.md)
 
+Subscription requests resolve an active device and its owner before using the
+response cache, and recheck authority after asynchronous generation or fetch
+metadata writes. Responses retain account-level usage but contain only the
+requested device's UUID. Non-browser requests with a valid token record a
+best-effort client and platform using fixed labels, plus the last fetch time;
+browser landing-page visits do not count. User agents are untrusted, may be
+spoofed, and are not identity or proxy-activity evidence. Raw user agents are
+not stored as device metadata or logged on token-bearing requests. Writes are
+coalesced to at most once per minute per device, so metadata can lag and can be
+unknown; a failed metadata write does not prevent subscription delivery.
+
 ### Release mixin architecture contract
 
 **Do not rewrite the Discord, Telegram, database, or API mixin architecture without

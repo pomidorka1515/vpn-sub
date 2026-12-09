@@ -107,9 +107,16 @@ class ProxyMiddleware:
                 client = scope.get("client")  # pyright: ignore[reportUnknownMemberType]  # Upstream extensions contain unparameterized dicts.
                 target = path
                 query = scope["query_string"].decode("latin1")
-                if any(key == "token" for key, _ in parse_qsl(query, keep_blank_values=True)):
+                token_query = any(
+                    key == "token" for key, _ in parse_qsl(query, keep_blank_values=True)
+                )
+                if token_query:
                     target += "?token=..."
-                user_agent = dict(scope["headers"]).get(b"user-agent", b"-").decode("latin1")
+                user_agent = (
+                    "-"
+                    if token_query
+                    else dict(scope["headers"]).get(b"user-agent", b"-").decode("latin1")
+                )
                 user_agent = (
                     re.sub(
                         r"(?i)\b(token|password|secret|authorization)=([^\s&;]+)",

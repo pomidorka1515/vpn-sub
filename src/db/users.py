@@ -474,13 +474,39 @@ class UsersMixin(ConnectionMixin):
 
     async def token_to_user(self, token: str) -> str | None:
         async with self.connection() as conn:
-            row = await conn.row("SELECT u.username FROM devices d JOIN users u ON u.account_id = d.account_id WHERE d.token = ? AND d.state = 'active'", (token,))
+            row = await conn.row(
+                "SELECT u.username FROM devices d JOIN users u ON u.account_id = d.account_id WHERE d.token = ? AND d.state = 'active'",
+                (token,),
+            )
             return str(row[0]) if row else None
 
     async def user_by_token(self, token: str) -> UserRecord | None:
         async with self.connection() as conn:
-            row = await conn.row("SELECT u.*, d.token, d.uuid, d.panel_email FROM devices d JOIN users u ON u.account_id = d.account_id JOIN account_security s ON s.account_id = u.account_id WHERE d.token = ? AND d.state = 'active' AND s.active_ban_id IS NULL", (token,))
+            row = await conn.row(
+                "SELECT u.*, d.token, d.uuid, d.panel_email, d.id AS device_id, d.generation AS device_generation FROM devices d JOIN users u ON u.account_id = d.account_id JOIN account_security s ON s.account_id = u.account_id WHERE d.token = ? AND d.state = 'active' AND s.active_ban_id IS NULL",
+                (token,),
+            )
             return cast(UserRecord, dict(row)) if row is not None else None
+
+    async def record_subscription_fetch(
+        self,
+        token: str,
+        device_id: str,
+        generation: int,
+        client: str | None,
+        platform: str | None,
+        now: int,
+    ) -> None:
+        """Record only a still-published generation; never persist the raw user agent."""
+        async with self.transaction(immediate=True) as conn:
+            await conn.execute(
+                """UPDATE devices SET client = ?, platform = ?, last_fetch_at = ?
+                   WHERE id = ? AND token = ? AND generation = ? AND state = 'active'
+                     AND (last_fetch_at IS NULL OR last_fetch_at <= ?)
+                     AND EXISTS (SELECT 1 FROM account_security s
+                                 WHERE s.account_id = devices.account_id AND s.active_ban_id IS NULL)""",
+                (client, platform, now, device_id, token, generation, now - 60),
+            )
 
     async def auth_token_to_user(self, auth_token: str) -> str | None:
         async with self.connection() as conn:

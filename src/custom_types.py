@@ -144,6 +144,8 @@ class UpdateUser(SweepUser):
 class UserRecord(UpdateUser):
     device_limit: int
     panel_email: NotRequired[str]
+    device_id: NotRequired[str]
+    device_generation: NotRequired[int]
     ext_username: str | None
     ext_password_hash: str | None
     created_at: int

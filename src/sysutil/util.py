@@ -295,7 +295,8 @@ class SysUtil:
         psutil has no per-thread stack field. `VmStk` is the only size
         that belongs to the thread rather than the shared process maps.
         """
-        path = f"{psutil.PROCFS_PATH}/{pid}/task/{tid}/status"
+        # keep the ignore below: PROCFS_PATH is not present on android (causes a false mypy error)
+        path = f"{psutil.PROCFS_PATH}/{pid}/task/{tid}/status" # type: ignore[attr-defined]
         try:
             with Path(path).open(encoding="utf-8", errors="replace") as status:
                 for line in status:

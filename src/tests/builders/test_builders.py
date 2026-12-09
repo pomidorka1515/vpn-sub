@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 import threading
 import urllib.parse
 from pathlib import Path
@@ -21,7 +22,10 @@ from config.snapshot import thaw
 from core import Subscription
 from core.services.audit import AuditService
 from custom_types import BandwidthInfo
+from db import Database
+from tests.db.test_device_migration import make_legacy
 from tests.support.config import config_mock, language_config, subscription_config
+from tests.support.subscriptions import close_subscription, make_subscription
 
 if TYPE_CHECKING:
     from config import AppConfig, LangConfig, ProfileConfig
@@ -852,3 +856,66 @@ async def test_subscription_returns_links_or_happ_json(monkeypatch: pytest.Monke
     assert response.headers["providerid"] == "provider"
     assert "force_json=1" in response.headers["fallback-url"]
     assert response.headers["per-app-proxy-list"] == "a,b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ua", "force_json", "lang"),
+    [
+        ("client", "", "en"),
+        ("v2rayN Windows", "", "ru"),
+        ("Happ/1 Android", "", "en"),
+        ("client", "1", "ru"),
+    ],
+)
+async def test_migrated_url_emits_original_uuid_in_real_formats(
+    db_path: Path,
+    ua: str,
+    force_json: str,
+    lang: str,
+) -> None:
+    make_legacy(db_path)
+    token = "legacy-token-" + "x" * 32
+    uuid = "7d494a34-6400-4bdf-b248-b6ce435f6635"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE users SET token = ?, uuid = ?, enabled = 1, enabled_time = 1, enabled_wl = 1",
+            (token, uuid),
+        )
+        conn.execute("UPDATE usage_baselines SET uuid = ?", (uuid,))
+    db = Database(path=db_path, start_backup=False)
+    await db.start()
+    cfg = _link_config()
+    cfg["json_template"] = _json_template()
+    for profile in cfg["profiles"].values():
+        profile["json"] = _profile({"tlsSettings": {"serverName": "", "fingerprint": ""}})
+    sub = await make_subscription(
+        db,
+        lang_cfg=config_mock(_lang({"en": DESC["en"], "ru": DESC["en"]})),
+        profiles=cfg["profiles"],
+        nodes=cfg["nodes"],
+        json_template=cfg["json_template"],
+    )
+    try:
+        async with Quart(__name__).app_context():
+            response, status = await get_subscription(
+                sub, token=token, lang=lang, ua=ua, force_json=force_json
+            )
+            assert status == 200
+            data = await response.get_data(as_text=True)
+            if ua.startswith("Happ/") or force_json == "1":
+                profiles = json.loads(data)
+                assert len(profiles) == 2
+                assert all(
+                    profile["outbounds"][0]["settings"]["vnext"][0]["users"][0]["id"] == uuid
+                    for profile in profiles
+                )
+            else:
+                links = base64.b64decode(data).decode().splitlines()
+                actual = [link for link in links if "@localhost:1" not in link]
+                assert len(actual) == 2
+                assert all(f"{uuid}@" in link for link in actual)
+                assert any("wl.example" in link for link in actual)
+    finally:
+        await close_subscription(sub)
+        await db.close()

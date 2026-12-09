@@ -9,7 +9,7 @@ import pytest
 import pytest_asyncio
 from quart import Quart
 
-from builders.subscription import _subscription_cache, get_subscription
+from builders.subscription import _fetch_times, _subscription_cache, get_subscription
 from errors import (
     CommittedAuditError,
     ConflictError,
@@ -526,6 +526,235 @@ async def test_inflight_generation_revalidates_after_reset(
         assert status == 401
         assert str(first["uuid"]) not in await response.get_data(as_text=True)
         assert not _subscription_cache.get(sub)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ua", "force_json"),
+    [("Happ/1 Android", ""), ("v2rayN Windows", ""), ("client", "1"), ("client", "")],
+)
+async def test_subscription_selects_each_slot_and_rechecks_account_state(
+    lifecycle: tuple[Subscription, FakePanel, FakePanel],
+    monkeypatch: pytest.MonkeyPatch,
+    ua: str,
+    force_json: str,
+) -> None:
+    sub, _, _ = lifecycle
+    mock_builders(monkeypatch)
+    calls: list[bool] = []
+
+    def render(**kwargs: object) -> str:
+        calls.append(bool(kwargs["status"]))
+        return str(kwargs["user_uuid"])
+
+    monkeypatch.setattr("builders.build_link_array", render)
+    monkeypatch.setattr("builders.build_json", render)
+    await sub.device_svc.set_device_limit("alice", 2)
+    await sub.device_svc.create_device("alice", "Laptop")
+    slots = await device_rows(sub.res.db)
+    async with Quart(__name__).app_context():
+        for slot in slots:
+            for _ in range(2):
+                response, status = await get_subscription(
+                    sub, token=str(slot["token"]), lang="en", ua=ua, force_json=force_json
+                )
+                assert status == 200
+                assert await response.get_data(as_text=True) == slot["uuid"]
+                assert response.headers["Cache-Control"] == "private, no-store"
+        async with sub.res.db.transaction(immediate=True) as conn:
+            await conn.execute("UPDATE users SET enabled = 0 WHERE username = 'alice'")
+        # A cached response is rebuilt with the changed account state.
+        response, status = await get_subscription(
+            sub, token=str(slots[0]["token"]), lang="en", ua=ua, force_json=force_json
+        )
+        assert status == 200
+        assert calls == [True, True, False]
+        async with sub.res.db.transaction(immediate=True) as conn:
+            await conn.execute(
+                "UPDATE account_security SET active_ban_id = 'ban', ban_started_at = 1, ban_expires_at = 2"
+            )
+        for slot in slots:
+            response, status = await get_subscription(
+                sub, token=str(slot["token"]), lang="en", ua=ua, force_json=force_json
+            )
+            assert status == 401
+            assert str(slot["uuid"]) not in await response.get_data(as_text=True)
+
+
+@pytest.mark.asyncio
+async def test_fetch_metadata_is_bounded_coalesced_and_never_uses_raw_user_agent(
+    lifecycle: tuple[Subscription, FakePanel, FakePanel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sub, _, _ = lifecycle
+    mock_builders(monkeypatch)
+    slot = (await device_rows(sub.res.db))[0]
+    token = str(slot["token"])
+    async with Quart(__name__).app_context():
+        _, status = await get_subscription(
+            sub, token="invalid", lang="en", ua="Happ/1 Android secret", force_json=""
+        )
+        assert status == 401
+        assert (await device_rows(sub.res.db))[0]["last_fetch_at"] is None
+        _, status = await get_subscription(
+            sub, token=token, lang="en", ua="Happ/1 Android secret=" + "x" * 5000, force_json=""
+        )
+        assert status == 200
+        first = (await device_rows(sub.res.db))[0]
+        assert (first["client"], first["platform"]) == ("Happ", "Android")
+        assert isinstance(first["last_fetch_at"], int)
+        _, status = await get_subscription(
+            sub, token=token, lang="en", ua="Happ/2 Windows", force_json=""
+        )
+        assert status == 200
+        assert (await device_rows(sub.res.db))[0]["platform"] == "Android"
+        # Simulate the coalescing interval passing, including for a cache hit.
+        _fetch_times[sub].clear()
+        async with sub.res.db.transaction(immediate=True) as conn:
+            await conn.execute("UPDATE devices SET last_fetch_at = last_fetch_at - 61")
+        _, status = await get_subscription(
+            sub, token=token, lang="en", ua="Happ/2 Windows", force_json=""
+        )
+        assert status == 200
+        assert (await device_rows(sub.res.db))[0]["platform"] == "Windows"
+
+        async def render_browser(*args: object, **kwargs: object) -> str:
+            return "browser"
+
+        def is_browser(ua: str) -> bool:
+            return True
+
+        def embed(html: str, prefix: str) -> str:
+            return html
+
+        monkeypatch.setattr("builders.isbrowser", is_browser)
+        monkeypatch.setattr("builders.render_template", render_browser)
+        monkeypatch.setattr("builders.embed_font_faces", embed)
+        _fetch_times[sub].clear()
+        before_browser = (await device_rows(sub.res.db))[0]
+        _, status = await get_subscription(sub, token=token, lang="en", ua="Mozilla", force_json="")
+        assert status == 403
+        assert (await device_rows(sub.res.db))[0] == before_browser
+
+
+@pytest.mark.asyncio
+async def test_metadata_write_race_with_revocation_reauthorizes_cached_response(
+    lifecycle: tuple[Subscription, FakePanel, FakePanel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sub, _, _ = lifecycle
+    mock_builders(monkeypatch)
+    slot = (await device_rows(sub.res.db))[0]
+    token = str(slot["token"])
+    async with Quart(__name__).app_context():
+        assert (await get_subscription(sub, token=token, lang="en", ua="client", force_json=""))[
+            1
+        ] == 200
+        async with sub.res.db.transaction(immediate=True) as conn:
+            await conn.execute("UPDATE devices SET last_fetch_at = NULL WHERE id = ?", (slot["id"],))
+        _fetch_times[sub].clear()
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = sub.user_svc.record_subscription_fetch
+
+        async def pause(
+            token: str,
+            device_id: str,
+            generation: int,
+            client: str | None,
+            platform: str | None,
+            now: int,
+        ) -> None:
+            entered.set()
+            await release.wait()
+            await original(token, device_id, generation, client, platform, now)
+
+        monkeypatch.setattr(sub.user_svc, "record_subscription_fetch", pause)
+        task = asyncio.create_task(
+            get_subscription(sub, token=token, lang="en", ua="client", force_json="")
+        )
+        await entered.wait()
+        try:
+            await sub.device_svc.reset_device("alice", str(slot["id"]))
+        finally:
+            release.set()
+        response, status = await task
+        assert status == 401
+        assert str(slot["uuid"]) not in await response.get_data(as_text=True)
+        assert (await device_rows(sub.res.db))[0]["last_fetch_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_metadata_failure_is_throttled_and_does_not_break_delivery(
+    lifecycle: tuple[Subscription, FakePanel, FakePanel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sub, _, _ = lifecycle
+    mock_builders(monkeypatch)
+    token = str((await device_rows(sub.res.db))[0]["token"])
+    writes = 0
+
+    async def fail(
+        token: str,
+        device_id: str,
+        generation: int,
+        client: str | None,
+        platform: str | None,
+        now: int,
+    ) -> None:
+        nonlocal writes
+        writes += 1
+        raise RuntimeError("untrusted-secret")
+
+    monkeypatch.setattr(sub.user_svc, "record_subscription_fetch", fail)
+    async with Quart(__name__).app_context():
+        for _ in range(2):
+            response, status = await get_subscription(
+                sub, token=token, lang="en", ua="client", force_json=""
+            )
+            assert status == 200
+            assert "untrusted-secret" not in await response.get_data(as_text=True)
+    assert writes == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transition", ["disable", "ban", "delete"])
+async def test_inflight_generation_revalidates_account_transitions(
+    lifecycle: tuple[Subscription, FakePanel, FakePanel],
+    monkeypatch: pytest.MonkeyPatch,
+    transition: str,
+) -> None:
+    sub, _, _ = lifecycle
+    mock_builders(monkeypatch)
+    slot = (await device_rows(sub.res.db))[0]
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = sub.bandwidth_svc.subscription_bandwidth
+
+    async def pause(email: str, uuid: str) -> BandwidthInfo:
+        entered.set()
+        await release.wait()
+        return await original(email, uuid)
+
+    monkeypatch.setattr(sub.bandwidth_svc, "subscription_bandwidth", pause)
+    async with Quart(__name__).app_context():
+        task = asyncio.create_task(
+            get_subscription(sub, token=str(slot["token"]), lang="en", ua="client", force_json="")
+        )
+        await entered.wait()
+        try:
+            async with sub.res.db.transaction(immediate=True) as conn:
+                if transition == "disable":
+                    await conn.execute("UPDATE users SET enabled = 0 WHERE username = 'alice'")
+                elif transition == "ban":
+                    await conn.execute(
+                        "UPDATE account_security SET active_ban_id = 'ban', ban_started_at = 1, ban_expires_at = 2"
+                    )
+                else:
+                    await conn.execute("DELETE FROM users WHERE username = 'alice'")
+        finally:
+            release.set()
+        response, status = await task
+        assert status == 401
+        assert str(slot["uuid"]) not in await response.get_data(as_text=True)
 
 
 @pytest.mark.asyncio

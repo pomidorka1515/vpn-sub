@@ -67,6 +67,8 @@ class UserRecordOverrides(TypedDict, total=False):
     account_id: str
     device_limit: int
     panel_email: str
+    device_id: str
+    device_generation: int
     username: str
     uuid: str
     token: str
