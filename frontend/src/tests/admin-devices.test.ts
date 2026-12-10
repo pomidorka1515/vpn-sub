@@ -84,6 +84,10 @@ describe('admin device controls', () => {
     expect(document.querySelector('#adminDevices phone')).toBeNull();
     expect(document.getElementById('adminDevices')?.textContent).toContain('<phone>');
     expect(document.getElementById('adminDevices')?.textContent).toContain('admin_security_pending');
+    const statuses = [...document.querySelectorAll('.admin-device-status')];
+    expect(statuses[0]?.textContent.split('\n')).toHaveLength(4);
+    expect(statuses[1]?.textContent.split('\n')).toHaveLength(6);
+    expect(statuses.every((status) => !status.textContent.includes(' · '))).toBe(true);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action]'))
       expect(button.disabled).toBe(true);
     expect(requiredInstance(document.querySelector('[data-action="reveal"]'), HTMLButtonElement).title).toContain(
@@ -173,6 +177,11 @@ describe('admin device controls', () => {
     await ready();
     confirm.mockResolvedValueOnce('Laptop');
     clickText('admin_device_create');
+    expect(confirm).toHaveBeenCalledWith(
+      'admin_device_name_prompt',
+      'admin_device_create',
+      expect.objectContaining({ danger: false }),
+    );
     await vi.waitFor(() => {
       expect(api).toHaveBeenCalledWith('POST', '/api/user/devices/create', { user: 'alice', label: 'Laptop' });
     });

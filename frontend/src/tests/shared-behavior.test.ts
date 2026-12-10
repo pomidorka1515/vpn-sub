@@ -92,6 +92,23 @@ describe('dialogs', () => {
     dispose();
     expect(await third).toBe(false);
   });
+  it('uses neutral styling when requested and restores danger styling for the next confirmation', async () => {
+    document.body.innerHTML =
+      '<dialog id="modalOverlay"><div class="modal danger"><div id="modalTitle"></div><div id="modalMsg"></div><input id="modalInput"><button id="modalOk" class="danger"></button><button id="modalCancel"></button></div></dialog>';
+    const { confirmDialog } = createDialogs(document, t);
+    const modal = required(document.querySelector('.modal'));
+    const ok = required(document.getElementById('modalOk'));
+    const neutral = confirmDialog('Name', '', { input: true, danger: false });
+    expect(modal.classList.contains('danger')).toBe(false);
+    expect(ok.classList.contains('danger')).toBe(false);
+    required(document.getElementById('modalCancel')).click();
+    await neutral;
+    const dangerous = confirmDialog('Delete?');
+    expect(modal.classList.contains('danger')).toBe(true);
+    expect(ok.classList.contains('danger')).toBe(true);
+    required(document.getElementById('modalCancel')).click();
+    await dangerous;
+  });
   it('restores the original password input type and autocomplete after a text prompt', async () => {
     document.body.innerHTML =
       '<dialog id="modalOverlay"><div id="modalTitle"></div><div id="modalMsg"></div><input id="modalInput" type="password" autocomplete="current-password"><button id="modalOk"></button><button id="modalCancel"></button></dialog>';

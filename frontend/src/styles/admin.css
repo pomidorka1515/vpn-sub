@@ -768,6 +768,17 @@
 .admin-devices h3 {
   margin: 20px 0 8px;
 }
+.admin-devices .form-hint {
+  font-size: 0.8125rem;
+}
+.admin-device-status {
+  white-space: pre-line;
+}
+.user-detail-footer {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+  padding-top: 20px;
+}
 .admin-device-item {
   border-top: 1px solid var(--border);
   padding: 12px 0;

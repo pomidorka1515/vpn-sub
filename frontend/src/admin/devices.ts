@@ -171,8 +171,13 @@ export function createAdminDevices(
       addText(
         card,
         'p',
-        `${t('admin_device_state')}: ${device.state === 'active' ? t('admin_device_active') : t('admin_device_unavailable')} · ${t('admin_device_client')}: ${device.client || t('admin_device_unknown')} · ${t('admin_device_platform')}: ${device.platform || t('admin_device_unknown')} · ${t('admin_device_fetch')}: ${date(device.last_fetch_at)}`,
-        'form-hint',
+        [
+          `${t('admin_device_state')}: ${device.state === 'active' ? t('admin_device_active') : t('admin_device_unavailable')}`,
+          `${t('admin_device_client')}: ${device.client || t('admin_device_unknown')}`,
+          `${t('admin_device_platform')}: ${device.platform || t('admin_device_unknown')}`,
+          `${t('admin_device_fetch')}: ${date(device.last_fetch_at)}`,
+        ].join('\n'),
+        'form-hint admin-device-status',
       );
       const actions = addText(card, 'div', '', 'detail-actions');
       for (const kind of ['reveal', 'qr', 'happ', 'rename', 'reset', 'delete'] as const) {
@@ -202,8 +207,15 @@ export function createAdminDevices(
       ? t('permission_missing').replace('{permission}', 'user.security.read')
       : !security
         ? t('admin_security_unknown')
-        : `${security['banned'] ? t('admin_security_banned') : t('admin_security_clear')} · ${t('admin_security_expiry')}: ${date(security['ban_expires_at'])} · ${t('admin_security_strikes')}: ${String(security['strikes'])} · ${t('admin_security_reason')}: ${typeof security['reason'] === 'string' ? security['reason'] : t('admin_device_unknown')} · ${t('admin_security_device')}: ${typeof security['offending_device_id'] === 'string' ? (list?.devices.find((d) => d.id === security?.['offending_device_id'])?.label ?? security['offending_device_id']) : t('admin_device_unknown')}${security['reconciliation_pending'] ? ' · ' + t('admin_security_pending') : ''}`;
-    addText(root, 'p', secText, 'form-hint').setAttribute('role', 'status');
+        : [
+            security['banned'] ? t('admin_security_banned') : t('admin_security_clear'),
+            `${t('admin_security_expiry')}: ${date(security['ban_expires_at'])}`,
+            `${t('admin_security_strikes')}: ${String(security['strikes'])}`,
+            `${t('admin_security_reason')}: ${typeof security['reason'] === 'string' ? security['reason'] : t('admin_device_unknown')}`,
+            `${t('admin_security_device')}: ${typeof security['offending_device_id'] === 'string' ? (list?.devices.find((d) => d.id === security?.['offending_device_id'])?.label ?? security['offending_device_id']) : t('admin_device_unknown')}`,
+            ...(security['reconciliation_pending'] ? [t('admin_security_pending')] : []),
+          ].join('\n');
+    addText(root, 'p', secText, 'form-hint admin-device-status').setAttribute('role', 'status');
     if (security) {
       const state = security['detection_status'];
       const known =
@@ -267,6 +279,7 @@ export function createAdminDevices(
           input: true,
           inputType: 'text',
           inputValue: kind === 'limit' ? String(list?.limit ?? 1) : (device?.label ?? ''),
+          danger: kind !== 'create',
           okText: t('save'),
           cancelText: t('cancel'),
         },

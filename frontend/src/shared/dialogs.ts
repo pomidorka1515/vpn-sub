@@ -8,6 +8,7 @@ export interface DialogOptions {
   inputValue?: string;
   okText?: string;
   cancelText?: string;
+  danger?: boolean;
 }
 
 export function createDialogs(doc: Document, translate: Translate) {
@@ -22,6 +23,8 @@ export function createDialogs(doc: Document, translate: Translate) {
     const overlay = candidateOverlay;
     const ok = requiredElement(doc, 'modalOk');
     const cancel = requiredElement(doc, 'modalCancel');
+    overlay.querySelector('.modal')?.classList.toggle('danger', options.danger !== false);
+    ok.classList.toggle('danger', options.danger !== false);
     const candidate = doc.getElementById('modalInput');
     const input = candidate instanceof HTMLInputElement ? candidate : null;
     const previousFocus = doc.activeElement;
