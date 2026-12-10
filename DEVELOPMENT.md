@@ -570,6 +570,9 @@ default decoder, including later stores, and follows concatenations of list lite
 and comprehensions. Dictionary comprehensions, builtin `dict.fromkeys` and
 container copies retain key/value flow. Decoder options are not assumed safe: custom hooks can return
 arbitrary objects, and mixed application/container receivers remain ambiguous.
+Literal string-keyed dictionaries additionally track each key separately; dynamic
+writes and opaque mutation or escape remain unknown for every key. This analysis
+does not change dictionary operations or remove runtime types such as named tuples.
 Visible custom containers use annotated `__iter__`/`__next__`, async iteration,
 and `__getitem__` protocols; generic arguments are projected through visible
 parameterized base classes rather than adding each container to a name table.

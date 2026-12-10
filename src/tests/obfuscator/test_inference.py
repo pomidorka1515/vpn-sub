@@ -150,6 +150,100 @@ __result__ = update('{"groups": {"a": []}}', "a"), Log().append(4)
     assert namespace["__result__"] == ({"groups": {"a": [[1]]}, "times": [[2]]}, 5)
 
 
+def test_literal_mapping_keys_keep_unrelated_opaque_values_separate() -> None:
+    source = """
+import json
+from typing import NamedTuple
+class Route(NamedTuple):
+    name: str
+    handler: str
+class Log:
+    def __init__(self): self.append = 7
+def update(raw, account):
+    saved = json.loads(raw) if raw else None
+    if saved is None or saved.get("account") != account:
+        saved = {"account": str(account), "notices": []}
+    saved["notices"] = [item for item in saved["notices"] if item]
+    saved["notices"].append("notice")
+    return saved
+route = Route("home", "handler")
+__result__ = update('', 42), update('{"account":"42","notices":["old"]}', '42'), Log().append, route.name, route._fields, tuple(route)
+"""
+    result, _ = allowlisted(source, ["attr:Log:append"])
+    namespace: dict[str, Any] = {}
+    exec(result, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert namespace["__result__"] == (
+        {"account": "42", "notices": ["notice"]},
+        {"account": "42", "notices": ["old", "notice"]},
+        7, "home", ("name", "handler"), ("home", "handler"),
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "data[key] = Log()",
+        "data.update({'items': Log()})",
+        "mutate(data)",
+        "mutate([data])",
+        "data |= {'items': Log()}",
+    ],
+)
+def test_literal_mapping_unknown_writes_remain_unsafe(mutation: str) -> None:
+    source = f"""
+class Log:
+    def __init__(self): self.append = 7
+def update(key, mutate):
+    data = {{"items": [], "other": "value"}}
+    {mutation}
+    return data["items"].append
+__result__ = Log().append
+"""
+    with pytest.raises(ValueError, match=r"Unresolved receiver|Ambiguous|Escaping"):
+        allowlisted(source, ["attr:Log:append"])
+
+
+def test_literal_mapping_selected_key_keeps_string_subclass_receivers() -> None:
+    source = """
+class Text(str):
+    def __init__(self): self.append = 7
+class Wrapper:
+    def __str__(self): return Text('text')
+data = {'items': str(Wrapper()), 'other': []}
+__result__ = data['items'].append
+"""
+    with pytest.raises(ValueError, match="Cannot verify external inheritance"):
+        allowlisted(source, ["attr:Text:append"])
+
+
+def test_full_pipeline_preserves_namedtuple_runtime_contract() -> None:
+    source = """
+from __future__ import annotations
+from typing import NamedTuple
+class Route(NamedTuple):
+    name: str
+    handler: str
+    method: str = 'GET'
+route = Route('home', 'index')
+__result__ = (route.name, route.handler, route.method, route._fields,
+              route._asdict(), route._replace(method='POST'), tuple(route),
+              Route.__annotations__)
+"""
+    result = obfuscate_modules({Path("main.py"): source}, [], jobs=1)
+    namespace: dict[str, Any] = {"__name__": "__main__"}
+    exec(result.source, namespace)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    actual = namespace["__result__"]
+    assert actual[:5] == (
+        "home", "index", "GET", ("name", "handler", "method"),
+        {"name": "home", "handler": "index", "method": "GET"},
+    )
+    assert actual[5] == ("home", "index", "POST")
+    assert actual[6] == ("home", "index", "GET")
+    original: dict[str, Any] = {"__name__": "__main__"}
+    exec(source, original)  # ruff: ignore[exec-builtin] - Fixed fixture.
+    assert actual[7] == original["__result__"][7]
+
+
 def test_decoded_containers_track_inserted_application_receivers() -> None:
     source = """
 import json

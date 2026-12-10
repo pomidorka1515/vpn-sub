@@ -190,6 +190,9 @@ class AttributeFlow:
         self.container_values: MutableMapping[ast.expr, Value] = _TrackedMap(
             "container_values", self._state_read, self._state_changed
         )
+        self.mapping_keys: MutableMapping[tuple[ast.expr, str | None], Value] = _TrackedMap(
+            "mapping_keys", self._state_read, self._state_changed
+        )
         self.mapping_views: set[ast.Call] = set()
         self.zipped: dict[ast.Call, ast.Tuple] = {}
         self.sequence_sources: dict[ast.Tuple, tuple[ast.expr | None, ...]] = {}
@@ -1005,7 +1008,11 @@ class AttributeFlow:
                 return self.join([
                     self.container_values[item].merge(self.container_items[item])
                     if item in self.decoded_containers and not mapping_index
-                    else self.container_values[item] if item in self.container_values else self.container_items[item]
+                    else self.mapping_keys.get((item, node.slice.value), _BOTTOM).merge(
+                        self.mapping_keys.get((item, None), _BOTTOM)
+                    ) if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str) and isinstance(item, ast.Dict) and all(
+                        isinstance(key, ast.Constant) and isinstance(key.value, str) for key in item.keys
+                    ) else self.container_values[item] if item in self.container_values else self.container_items[item]
                     for item in receiver.containers
                     if not (decoded and string_index and item not in self.container_values)
                 ]).merge(
@@ -1314,12 +1321,13 @@ class AttributeFlow:
             value = self.value(expression)
             if not owners:
                 self.open_callbacks(value)
+                self.unknown_mapping_escape(value)
             for owner in owners:
                 self.add_field(owner, destination.attr, value)
         elif isinstance(destination, ast.Subscript) and self.value(destination.value).containers:
             for container in self.value(destination.value).containers:
                 if container in self.container_values:
-                    self.add_container_value(container, self.value(destination.slice), self.value(expression))
+                    self.add_container_value(container, self.value(destination.slice), self.value(expression), destination.slice)
         elif (
             isinstance(destination, (ast.Tuple, ast.List))
             and isinstance(expression, (ast.Tuple, ast.List))
@@ -1341,6 +1349,7 @@ class AttributeFlow:
             or (isinstance(node, ast.BinOp) and node in self.container_items)
             or (isinstance(node, ast.Assign) and any(not isinstance(target, ast.Name) for target in node.targets))
             or (isinstance(node, ast.AnnAssign) and node.value is not None and not isinstance(node.target, ast.Name))
+            or isinstance(node, ast.AugAssign)
         ]
         queue: deque[ast.AST] = deque(nodes)
         self._worklist = queue
@@ -1410,7 +1419,7 @@ class AttributeFlow:
                     if isinstance(node.func, ast.Attribute) and node.func.attr == "setdefault" and len(node.args) in {1, 2} and not node.keywords:
                         for container in self.value(node.func.value).containers:
                             if container in self.container_values:
-                                self.add_container_value(container, self.value(node.args[0]), self.value(node.args[1]) if len(node.args) == 2 else _BOTTOM)
+                                self.add_container_value(container, self.value(node.args[0]), self.value(node.args[1]) if len(node.args) == 2 else _BOTTOM, node.args[0])
                     if self.decoded_containers and isinstance(node.func, ast.Attribute) and node.func.attr not in {
                         "get", "setdefault", "pop", "append", "keys", "values", "items", "copy",
                     }:
@@ -1437,6 +1446,21 @@ class AttributeFlow:
                     if isinstance(constructor, ast.ClassDef) and constructor in self.records:
                         self.record_arguments(constructor, node)
                     targets = self.targets(node)
+                    # Literal-key precision is valid only while opaque code
+                    # cannot mutate the mapping. Keep unknown writes in a
+                    # wildcard bucket included in every key lookup.
+                    if isinstance(node.func, ast.Attribute) and node.func.attr not in {
+                        "get", "setdefault", "pop", "clear", "keys", "values", "items", "copy",
+                    }:
+                        for container in self.value(node.func.value).containers:
+                            if isinstance(container, ast.Dict):
+                                self.unknown_mapping_write(container)
+                    if (targets.unknown or not targets.functions) and not (
+                        self.analysis.imported_path(node.func) == "json.dumps"
+                        and len(node.args) == 1 and not node.keywords
+                    ):
+                        for supplied in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                            self.unknown_mapping_escape(self.value(supplied))
                     for target in targets.functions:
                         if target.bound and target.receivers:
                             positional = [*target.function.args.posonlyargs, *target.function.args.args]
@@ -1489,11 +1513,15 @@ class AttributeFlow:
                     destinations = node.targets if isinstance(node, ast.Assign) else [node.target]
                     for destination in destinations:
                         self.store(destination, node.value)
+                elif isinstance(node, ast.AugAssign):
+                    self.unknown_mapping_escape(self.value(node.target))
+                    if isinstance(node.target, ast.Subscript):
+                        self.unknown_mapping_escape(self.value(node.target.value))
                 elif isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.DictComp, ast.ListComp, ast.SetComp, ast.GeneratorExp)):
                     if node in self.container_items:
                         if isinstance(node, ast.Dict):
                             for key, value in zip(node.keys, node.values, strict=True):
-                                self.add_container_value(node, self.value(key) if key is not None else _UNKNOWN, self.value(value))
+                                self.add_container_value(node, self.value(key) if key is not None else _UNKNOWN, self.value(value), key)
                         elif isinstance(node, ast.DictComp):
                             self.add_container_value(node, self.value(node.key), self.value(node.value))
                         else:
@@ -1526,7 +1554,36 @@ class AttributeFlow:
         self._value_dependencies.clear()
         self._value_dependents.clear()
 
-    def add_container_value(self, container: ast.expr, key: Value, value: Value) -> None:
+    def unknown_mapping_write(self, container: ast.Dict) -> None:
+        previous = self.mapping_keys.get((container, None), _BOTTOM)
+        updated = previous.merge(_UNKNOWN)
+        if updated is not previous:
+            self.mapping_keys[container, None] = updated
+            self.changed = True
+
+    def unknown_mapping_escape(self, value: Value) -> None:
+        pending = list(value.containers)
+        seen: set[ast.expr] = set()
+        while pending:
+            container = pending.pop()
+            if container in seen:
+                continue
+            seen.add(container)
+            if isinstance(container, ast.Dict):
+                self.unknown_mapping_write(container)
+            pending.extend(self.container_items[container].containers - seen)
+            pending.extend(self.container_values.get(container, _BOTTOM).containers - seen)
+
+    def add_container_value(
+        self, container: ast.expr, key: Value, value: Value, key_node: ast.expr | None = None
+    ) -> None:
+        if isinstance(container, ast.Dict):
+            name = key_node.value if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str) else None
+            previous = self.mapping_keys.get((container, name), _BOTTOM)
+            updated = previous.merge(value)
+            if updated is not previous:
+                self.mapping_keys[container, name] = updated
+                self.changed = True
         previous_keys, previous_values = self.container_items[container], self.container_values[container]
         keys, values = previous_keys.merge(key), previous_values.merge(value)
         if keys is not previous_keys or values is not previous_values:
@@ -1581,8 +1638,11 @@ class AttributeFlow:
         )
 
     def unrelated(self, node: ast.expr, family: set[ast.ClassDef]) -> bool:
-        if self.value(node).owners & family:
+        value = self.value(node)
+        if value.owners & family:
             return False
+        if value.containers and not (value.unknown or value.owners or value.functions):
+            return True
         if self.imported_namespace(node):
             return True
         hint = self.external_returns.hint(node)
