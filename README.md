@@ -1,3 +1,9 @@
+# archival notice
+So yeah im adding a payment system, tiers, etc.
+I dont want people to earn money using my tools.
+Use 9.0.0-rc.10, it adds devices to users and device limiting.
+Or latest 8.x.x if youre scared. Bye!
+
 # vpn-sub
 
 Self-hosted VPN subscription manager for [3x-ui](https://github.com/MHSanaei/3x-ui) panels.  
