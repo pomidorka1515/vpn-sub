@@ -147,6 +147,8 @@ class UserRecord(UpdateUser):
     panel_email: NotRequired[str]
     device_id: NotRequired[str]
     device_generation: NotRequired[int]
+    active_ban_id: NotRequired[str | None]
+    strikes: NotRequired[int]
     ext_username: str | None
     ext_password_hash: str | None
     created_at: int

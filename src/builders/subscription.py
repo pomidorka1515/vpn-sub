@@ -142,6 +142,8 @@ def _authority(user: UserRecord) -> tuple[object, ...]:
             "bw_used",
             "wl_limit_gb",
             "wl_used",
+            "active_ban_id",
+            "strikes",
         )
     )
 
@@ -298,9 +300,25 @@ async def get_subscription(
     need_dummy_link = "v2rayn" in ua.lower()  # catches both v2rayn and v2rayng
     uri: str = cfg["uri"].strip("/")
 
-    status = bool(user["enabled"])
+    banned = user.get("active_ban_id") is not None
+    notice = ""
+    if banned or user.get("strikes", 0) > 0:
+        if lang == "ru":
+            notice = (
+                "Доступ заблокирован. Подробности в панели или боте."
+                if banned else
+                "У вас есть предупреждение. Подробности в панели или боте."
+            )
+        else:
+            notice = (
+                "Your access is banned. Open the panel or bot for details."
+                if banned else
+                "Your account has a warning. Open the panel or bot for details."
+            )
+
+    status = bool(user["enabled"]) and not banned
     statusTime = bool(user["enabled_time"])
-    statusWl = bool(user["enabled_wl"])
+    statusWl = bool(user["enabled_wl"]) and not banned
     times = int(user["expires_at"])
     sub_name: str = cfg["sub_name"]
     try:
@@ -311,7 +329,7 @@ async def get_subscription(
 
     desc = f"base64:{
         base64.b64encode(
-            builders.build_description(
+            (builders.build_description(
                 lang_cfg=lang_cfg,
                 name=displayname,
                 lang=lang,
@@ -324,7 +342,7 @@ async def get_subscription(
                 wl_limit=int(user['wl_limit_gb']),
                 wl_used=int(user['wl_used']),
                 show_whitelist=show_whitelist,
-            ).encode('utf-8')
+            ) + (f"\n{notice}" if notice else "")).encode('utf-8')
         ).decode('utf-8')
     }"
 
@@ -407,6 +425,7 @@ async def get_subscription(
                 need_dummy_link=need_dummy_link,
                 fingerprint=str(user["fingerprint"]),
                 lang_cfg=lang_cfg,
+                notice=notice,
             ),
             mimetype="text/plain",
             headers=headers,

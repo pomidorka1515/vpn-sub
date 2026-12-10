@@ -33,7 +33,9 @@ class CommonUserService(BaseService):
         return await self.db.token_to_user(token) if valid_subscription_token(token) else None
 
     async def user_by_token(self, token: str) -> UserRecord | None:
-        return await self.db.user_by_token(token) if valid_subscription_token(token) else None
+        # Subscription rendering needs banned accounts to deliver a notice,
+        # not usable profiles. The database lookup remains restrictive by default.
+        return await self.db.user_by_token(token, include_banned=True) if valid_subscription_token(token) else None
 
     async def record_subscription_fetch(
         self,

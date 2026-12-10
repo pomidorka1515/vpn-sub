@@ -84,6 +84,7 @@ def build_link_array(
     need_dummy_link: bool,
     fingerprint: str,
     lang_cfg: LangConfig,
+    notice: str = "",
 ) -> str:
     """Build a base64-encoded link array."""
     generated_links: deque[str] = deque()
@@ -110,6 +111,10 @@ def build_link_array(
             dt + f"↑ {fmt_bytes(bandwidths.upload)} / ↓ {fmt_bytes(bandwidths.download)}",
         )
         generated_links.appendleft(f"vless://0@localhost:1?type=tcp&security=none#{dt}")
+
+    if notice:
+        label = urllib.parse.quote(notice, safe="")
+        generated_links.appendleft(f"vless://0@localhost:1?type=tcp&security=none#{label}")
 
     raw_text = "\n".join(generated_links)
 

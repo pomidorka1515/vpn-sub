@@ -492,11 +492,11 @@ class UsersMixin(ConnectionMixin):
             )
             return str(row[0]) if row else None
 
-    async def user_by_token(self, token: str) -> UserRecord | None:
+    async def user_by_token(self, token: str, *, include_banned: bool = False) -> UserRecord | None:
         async with self.connection() as conn:
             row = await conn.row(
-                "SELECT u.*, d.token, d.uuid, d.panel_email, d.id AS device_id, d.generation AS device_generation FROM devices d JOIN users u ON u.account_id = d.account_id JOIN account_security s ON s.account_id = u.account_id WHERE d.token = ? AND d.state = 'active' AND s.active_ban_id IS NULL",
-                (token,),
+                "SELECT u.*, d.token, d.uuid, d.panel_email, d.id AS device_id, d.generation AS device_generation, s.active_ban_id, s.strikes FROM devices d JOIN users u ON u.account_id = d.account_id JOIN account_security s ON s.account_id = u.account_id WHERE d.token = ? AND d.state = 'active' AND (s.active_ban_id IS NULL OR ?)",
+                (token, include_banned),
             )
             return cast(UserRecord, dict(row)) if row is not None else None
 
