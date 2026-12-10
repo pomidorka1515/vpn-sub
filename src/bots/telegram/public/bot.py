@@ -6,8 +6,10 @@ from typing import TYPE_CHECKING
 
 from telebot.async_telebot import AsyncTeleBot
 
+from bots.devices import DeviceFlows
 from loggers import Logger
 
+from ..devices import DeviceTransportMixin
 from .account import PublicAccountMixin
 from .common import PublicCommonMixin
 from .login import PublicLoginMixin
@@ -26,6 +28,7 @@ __all__ = ["TelegramPublicBot"]
 
 class TelegramPublicBot(
     PublicCommonMixin,
+    DeviceTransportMixin,
     PublicLoginMixin,
     PublicSettingsMixin,
     PublicSubscriptionMixin,
@@ -47,6 +50,7 @@ class TelegramPublicBot(
             self.cfg = cfg
             self.lang_cfg = lang_cfg
             self.sub = sub
+            self.device_flows = DeviceFlows(sub)
             self.limiter = limiter
             conf = self.cfg.view()
             if "publicbot" not in conf:

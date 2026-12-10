@@ -81,7 +81,7 @@ class AdminCommonMixin(
             types.InlineKeyboardButton("🔄 Обновить всех", callback_data="refresh_all"),
             types.InlineKeyboardButton("🎟 Коды", callback_data="codes_menu"),
             types.InlineKeyboardButton("🟢 Пользователи онлайн", callback_data="online_users"),
-            types.InlineKeyboardButton("⚠ Сбросить пользователя", callback_data="reset_user"),
+            types.InlineKeyboardButton("📱 Устройства и безопасность", callback_data="reset_user"),
             types.InlineKeyboardButton("📈 История трафика", callback_data="chart"),
             types.InlineKeyboardButton("🏆 Таблица лидеров", callback_data="leaderboard"),
             types.InlineKeyboardButton("ℹ️ Статус панелей", callback_data="status_panels"),

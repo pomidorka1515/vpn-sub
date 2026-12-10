@@ -6,9 +6,11 @@ from typing import TYPE_CHECKING
 
 from telebot.async_telebot import AsyncTeleBot
 
+from bots.devices import DeviceFlows
 from bots.telegram.pending import PendingValues
 from loggers import Logger
 
+from ..devices import DeviceTransportMixin
 from .codes import AdminCodesMixin
 from .common import AdminCommonMixin
 from .leaderboard import AdminLeaderboardMixin
@@ -28,6 +30,7 @@ __all__ = ["TelegramAdminBot"]
 
 class TelegramAdminBot(
     AdminCommonMixin,
+    DeviceTransportMixin,
     AdminUsersMixin,
     AdminCodesMixin,
     AdminPanelsMixin,
@@ -46,6 +49,7 @@ class TelegramAdminBot(
         with self.log.loading():
             self.cfg = cfg
             self.sub = sub
+            self.device_flows = DeviceFlows(sub)
             self.lang_cfg = lang_cfg
             conf = self.cfg.view()
             if "bot" not in conf:

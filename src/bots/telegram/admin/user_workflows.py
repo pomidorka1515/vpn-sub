@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, cast
+from typing import cast
+
+from telebot import types
 
 from errors import AppError
 
 from ..composition import AdminFeatureMixin
-
-if TYPE_CHECKING:
-    from telebot import types
 
 __all__ = ["AdminUserWorkflowsMixin"]
 
@@ -24,22 +23,7 @@ class AdminUserWorkflowsMixin(AdminFeatureMixin):
             return
         username = text.strip()
 
-        try:
-            obj = await self.sub.business_svc.reset_user(username)
-        except AppError as error:
-            await self.bot.send_message(
-                message.chat.id,
-                f"❌ {error.message}",
-                reply_markup=self.get_main_menu(),
-            )
-            return
-
-        await self.bot.send_message(
-            message.chat.id,
-            f"✅ Пользователь был сброшен.\n\nToken: <code>{obj.token}</code>\nUUID: <code>{obj.uuid}</code>",
-            parse_mode="HTML",
-            reply_markup=self.get_main_menu(),
-        )
+        await self.device_open(message.chat.id, cast(types.User, message.from_user).id, username, admin=True)
 
     async def _step_add_user_name(self, message: types.Message) -> None:
         text = cast(str, message.text)

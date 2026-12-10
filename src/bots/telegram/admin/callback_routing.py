@@ -53,6 +53,9 @@ class AdminCallbackRoutingMixin(AdminFeatureMixin):
     async def handle_callbacks(self, call: types.CallbackQuery) -> None:
         if not self.is_admin(call.from_user.id):
             return
+        if (call.data or "").startswith("device:"):
+            await self.device_action(call, admin=True)
+            return
 
         data = cast(str, call.data)
         message = cast(types.Message, call.message)

@@ -120,7 +120,7 @@ class AdminCommonMixin(AdminFeatureMixin):
             ("🔄 Обновить всех", "admin:refresh_all", discord.ButtonStyle.secondary),
             ("🎟 Коды", "admin:codes", discord.ButtonStyle.secondary),
             ("🟢 Пользователи онлайн", "admin:online_users", discord.ButtonStyle.secondary),
-            ("⚠ Сбросить пользователя", "admin:reset_user", discord.ButtonStyle.danger),
+            ("📱 Устройства и безопасность", "admin:reset_user", discord.ButtonStyle.secondary),
             ("📈 История трафика", "admin:chart", discord.ButtonStyle.secondary),
             ("🏆 Таблица лидеров", "admin:leaderboard", discord.ButtonStyle.secondary),
             ("ℹ️ Статус панелей", "admin:status_panels", discord.ButtonStyle.secondary),

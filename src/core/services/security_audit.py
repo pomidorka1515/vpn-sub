@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from typing import TYPE_CHECKING, Literal
@@ -64,6 +65,19 @@ async def record_security_event(
         "INSERT INTO security_events(id, account_id, incident_id, kind, created_at) VALUES (?, ?, ?, ?, ?)",
         (event_id, account_id, incident_id, kind, int(time.time())),
     )
+    if kind in {"conflict_start", "ban", "unban", "ban_lift"}:
+        state = await conn.row("SELECT offending_device_id, ban_expires_at FROM account_security WHERE account_id = ?", (account_id,))
+        await conn.execute(
+            "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
+            (f"security_notice:{event_id}", json.dumps({"created_at": int(time.time()), "device": state[0] if state is not None else None, "expiry": state[1] if state is not None else None, "public_done": False, "admin_done": [], "attempts": 0})),
+        )
+        # A durable, bounded outbox: no per-poll work and no unbounded task fanout.
+        dropped = await conn.execute(
+            "DELETE FROM app_metadata WHERE key LIKE 'security_notice:%' AND key NOT IN "
+            "(SELECT key FROM app_metadata WHERE key LIKE 'security_notice:%' ORDER BY json_extract(value, '$.created_at') DESC, rowid DESC LIMIT 2048)"
+        )
+        if dropped:
+            await record_security_event(conn, account_id, "delivery_failure", incident_id=incident_id)
     return True
 
 
@@ -106,6 +120,7 @@ class SecurityAudit:
         cutoff = int(time.time()) - _RETENTION + _PRUNE_INTERVAL
         async with self.db.transaction(immediate=True) as conn:
             await conn.execute("DELETE FROM security_events WHERE created_at <= ?", (cutoff,))
+            await conn.execute("DELETE FROM app_metadata WHERE key LIKE 'security_notice:%' AND substr(key, 17) NOT IN (SELECT id FROM security_events)")
 
     async def flush(self) -> None:
         async with self._flush_lock:

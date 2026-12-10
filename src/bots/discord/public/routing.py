@@ -123,6 +123,9 @@ class PublicRoutingMixin(PublicFeatureMixin):
 
     async def dispatch_component(self, interaction: discord.Interaction) -> None:
         custom_id = self._custom_id(interaction)
+        if custom_id.startswith("device:"):
+            await self.device_interaction(interaction, custom_id.removeprefix("device:"))
+            return
         if not custom_id:
             return
         for action in ("reset", "logout"):
@@ -163,6 +166,9 @@ class PublicRoutingMixin(PublicFeatureMixin):
 
     async def dispatch_modal(self, interaction: discord.Interaction) -> None:
         custom_id = self._custom_id(interaction)
+        if custom_id.startswith("device:"):
+            await self.device_interaction(interaction, custom_id.removeprefix("device:"), value=self.modal_values(interaction).get("value", ""))
+            return
         if self._requires_auth(custom_id) and not await self.require_login(interaction):
             return
         if custom_id == "login_modal":

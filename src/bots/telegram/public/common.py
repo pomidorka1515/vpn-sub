@@ -111,6 +111,9 @@ class PublicCommonMixin(
 
     async def handle_callbacks(self, call: types.CallbackQuery) -> None:
         data = call.data or ""
+        if data.startswith("device:"):
+            await self.device_action(call, admin=False)
+            return
         for prefix, handler in (
             ("lang_", self.set_lang_callback),
             ("set_", self.settings_callback),

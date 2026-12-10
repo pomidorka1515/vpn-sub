@@ -13,7 +13,7 @@ from bots.telegram.public.login import PublicLoginMixin
 from bots.telegram.public.settings import PublicSettingsMixin
 from bots.telegram.public.traffic import PublicTrafficMixin
 from config import Config, LangConfig
-from errors import AppError, NotFoundError
+from errors import AppError
 from tests.support.config import config_mock, language_config, profile_config, subscription_config
 from tests.support.paths import REPO_ROOT
 from tests.support.subscriptions import make_subscription
@@ -358,23 +358,10 @@ async def test_delete_reset_and_bonus(
     subscription.business_svc.delete_user.assert_called_with(username="alice")
     assert "deleted" in telegram.send_message.call_args.args[1]
 
-    await mixin.step_reset(_message("/start"))
-    await mixin.step_reset(_message("nope"))
-    assert "cancelled" in telegram.send_message.call_args.args[1]
-    subscription.telegram_svc.get_username_telegram.return_value = 1
-    await mixin.step_reset(_message("reset"))
+    setattr(mixin, "send_link", AsyncMock())
+    await mixin.step_reset(_message("RESET"))
+    cast(MagicMock, mixin.send_link).assert_awaited_once_with(7, 42, "en")
     subscription.business_svc.reset_user.assert_not_called()
-    subscription.telegram_svc.get_username_telegram.return_value = "alice"
-    subscription.business_svc.reset_user.side_effect = NotFoundError("gone")
-    await mixin.step_reset(_message("RESET"))
-    assert "gone" in cast(MagicMock, mixin._send_message).call_args.args[1]
-    subscription.business_svc.reset_user.side_effect = RuntimeError("boom")
-    await mixin.step_reset(_message("RESET"))
-    assert "generic" in cast(MagicMock, mixin._send_message).call_args.args[1]
-    cast(MagicMock, mixin.log).critical.assert_called()
-    subscription.business_svc.reset_user.side_effect = None
-    await mixin.step_reset(_message("RESET"))
-    assert "reset" in telegram.send_message.call_args.args[1]
 
     await mixin.step_bonus(_message("/cancel"))
     assert "cancelled" in telegram.send_message.call_args.args[1]

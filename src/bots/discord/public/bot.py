@@ -3,9 +3,11 @@ from __future__ import annotations
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
+from bots.devices import DeviceFlows
 from loggers import Logger
 from obfuscator import no_rename
 
+from ..devices import DeviceTransportMixin
 from .account import PublicAccountMixin
 from .common import PublicCommonMixin
 from .login import PublicLoginMixin
@@ -38,6 +40,7 @@ type Coro[T = None] = Coroutine[Any, Any, T]
 @no_rename
 class DiscordPublicBot(
     PublicCommonMixin,
+    DeviceTransportMixin,
     PublicLoginMixin,
     PublicSettingsMixin,
     PublicSubscriptionMixin,
@@ -62,6 +65,7 @@ class DiscordPublicBot(
             self.cfg = cfg
             self.lang_cfg = lang_cfg
             self.sub = sub
+            self.device_flows = DeviceFlows(sub)
             self.limiter = limiter
             self.rendering = rendering
             self.sessions = sessions
@@ -89,7 +93,7 @@ class DiscordPublicBot(
             ("help", self.cmd_help, "Show VPN profile descriptions"),
             ("support", self.cmd_support, "Show support contact"),
             ("logout", self.cmd_logout, "Log out of the website and this bot"),
-            ("reset", self.cmd_reset, "Reset your subscription link"),
+            ("reset", self.cmd_reset, "Select a device to reset"),
             ("delete", self.cmd_delete, "Delete your account"),
         )
 

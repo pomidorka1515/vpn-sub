@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from bots.devices import DeviceFlows
 from loggers import Logger
 from obfuscator import no_rename
 
+from ..devices import DeviceTransportMixin
 from .codes import AdminCodesMixin
 from .common import AdminCommonMixin
 from .leaderboard import AdminLeaderboardMixin
@@ -29,6 +31,7 @@ __all__ = ["DiscordAdminBot"]
 @no_rename
 class DiscordAdminBot(
     AdminCommonMixin,
+    DeviceTransportMixin,
     AdminUsersMixin,
     AdminCodesMixin,
     AdminPanelsMixin,
@@ -52,6 +55,7 @@ class DiscordAdminBot(
             self.cfg = cfg
             self.lang_cfg = lang_cfg
             self.sub = sub
+            self.device_flows = DeviceFlows(sub)
             self.limiter = limiter
             self.rendering = rendering
             self.bot = client

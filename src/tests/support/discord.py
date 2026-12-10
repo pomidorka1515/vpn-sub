@@ -8,6 +8,7 @@ import discord
 
 from app_runtime.offload import BoundedOffload
 from app_runtime.rate_limit import AsyncRateLimiter
+from bots.devices import DeviceFlows, DeviceScreen
 from bots.discord.admin import DiscordAdminBot
 from bots.discord.host import SharedDiscordClient
 from bots.discord.public import DiscordPublicBot
@@ -222,4 +223,8 @@ def make_bots(
         limiter=limiter,
     )
     host.attach(public, admin)
+    for bot in (public, admin):
+        flows = MagicMock(spec=DeviceFlows)
+        flows.open = AsyncMock(return_value=DeviceScreen("Select a device"))
+        bot.device_flows = flows
     return public, admin, store, sub

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     from app_runtime.offload import BoundedOffload
     from app_runtime.rate_limit import AsyncRateLimiter
+    from bots.devices import DeviceFlows, DeviceScreen
     from bots.discord.public.account import PendingConfirmation
     from bots.discord.sessions import SessionStore
     from config import AppConfig, DiscordLangConfig
@@ -21,6 +22,15 @@ if TYPE_CHECKING:
     from loggers import Logger
 
     class PublicFeatureMixin:
+        device_flows: DeviceFlows
+
+        async def device_send(
+            self, interaction: discord.Interaction, screen: DeviceScreen, *, admin: bool = False
+        ) -> None: ...
+        async def device_interaction(
+            self, interaction: discord.Interaction, key: str, *, value: str | None = None
+        ) -> None: ...
+
         bot: discord.Client
         log: Logger
         cfg: Snapshot[AppConfig]
@@ -118,6 +128,18 @@ if TYPE_CHECKING:
         async def dispatch_modal(self, interaction: discord.Interaction) -> None: ...
 
     class AdminFeatureMixin:
+        device_flows: DeviceFlows
+
+        async def device_send(
+            self, interaction: discord.Interaction, screen: DeviceScreen, *, admin: bool = False
+        ) -> None: ...
+        async def admin_devices_open(
+            self, interaction: discord.Interaction, username: str
+        ) -> None: ...
+        async def admin_device_interaction(
+            self, interaction: discord.Interaction, key: str, *, value: str | None = None
+        ) -> None: ...
+
         bot: discord.Client
         tree: app_commands.CommandTree
         log: Logger

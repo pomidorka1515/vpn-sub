@@ -13,7 +13,11 @@ if TYPE_CHECKING:
 
     from db import Database
 
-__all__ = ["DatabaseSessionStore", "SessionRecord", "SessionStore"]
+__all__ = ["DatabaseSessionStore", "SessionGeneration", "SessionRecord", "SessionStore"]
+
+
+class SessionGeneration:
+    """Identity marker for one process-local Discord login session."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +27,7 @@ class SessionRecord:
     lang: str | None
     # Process-local identity: each token assignment starts a new session, even
     # when it reuses the same token. Language changes retain this identity.
-    generation: object = field(default_factory=object, compare=False, repr=False)
+    generation: SessionGeneration = field(default_factory=SessionGeneration, compare=False, repr=False)
 
 
 class SessionStore(Protocol):

@@ -7,12 +7,13 @@ import sys
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 pytest.importorskip("python_minifier")
 
+from bots.devices import DeviceScreen
 from obfuscator.annotations import TypeHint
 from obfuscator.linker import flatten, module_name
 from obfuscator.mixins import fold_mixins
@@ -668,6 +669,15 @@ async def test_real_folded_discord_commands_and_routing(
         for bot in (public, admin):
             assert bot.__class__.__bases__ == (object,)
         assert all(callable(getattr(admin, handler)) for _, handler, _ in admin.ROUTES)
+        # Shared transport methods must remain concrete after folding, and
+        # opaque device handles must keep their public/admin routing boundary.
+        for bot, prefix in ((public, "device:"), (admin, "admin:device:")):
+            setattr(bot.device_flows, "run", AsyncMock(return_value=DeviceScreen("Device selection")))
+            selection = discord_support.FakeInteraction(data={"custom_id": prefix + "opaque"})
+            await bot.dispatch_component(cast(Any, selection))
+            assert selection.response.messages[-1]["ephemeral"] is True
+            assert "token=" not in str(selection.response.messages)
+            cast(AsyncMock, bot.device_flows.run).assert_awaited_once()
     finally:
         await public.rendering.close()
         await public.bot.close()
@@ -701,6 +711,9 @@ async def test_real_folded_telegram_construction_routing_and_super_shutdown(
     for bot in (admin, public):
         assert bot.__class__.__bases__ == (object,)
         assert bot._polling_task is None
+        assert bot.device_flows.sub is sub
+        assert callable(bot.device_open)
+        assert callable(bot.device_action)
         assert all(callable(getattr(bot, handler)) for _, handler, _ in bot.ROUTES)
         await bot.close()
         await bot.close()

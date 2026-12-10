@@ -17,7 +17,7 @@ Restart after changing the token or whitelist.
 Discord `/admin` is explicitly `*`-only: whitelisted Discord IDs are trusted root
 operators. Scoped HTTP administrator accounts and API keys do not authorize bot
 commands; non-HTTP granular permissions are intentionally unsupported. Public
-user commands are unchanged. See [permissions](../../../docs/PERMISSIONS.md).
+user commands authorize the linked account. See [permissions](../../../docs/PERMISSIONS.md).
 The admin config editor's Integrations section can add, edit, or remove this  
 optional object. `data/config.json` is the only deployment config; no separate  
 Discord config is loaded.  
@@ -41,10 +41,34 @@ it does not create one for users without a web account.
   
 Sessions and language preferences are stored in SQLite. Existing  
 `data/discord-sessions.json` is imported once when Discord first starts; the  
-original is retained. Login, logout and account reset keep the WebAPI's shared  
-auth-token semantics.  
+original is retained. Login and logout keep the WebAPI's shared auth-token
+semantics. Device resets preserve the web and Discord sessions.
 Persisted tokens resolve directly through `user_svc.auth_token_to_user`. No session  
 schema migration is needed. Discord startup is independent of API route registration.  
+
+## Devices and security
+
+`/sub` and `/reset` now open an explicit device selection menu, rather than
+revealing or resetting account-wide credentials. Users can create, rename,
+reset and delete their own slots. A link, QR code and Happ import URI are only
+revealed by the selected device's link action. Reset and deletion require a
+separate confirmation. Reset rotates that slot's token and UUID; other slots
+and login sessions are unchanged. Established proxy connections may persist.
+
+`/admin` → **Устройства и безопасность** asks for a username and opens the same
+device controls, plus device-limit editing and distinct confirmed ban-lift and
+strike-clear actions. User information no longer includes subscription secrets.
+All device messages are ephemeral, including those opened in a guild. Buttons
+expire after five minutes, are single-use and bind the actor and selected
+account identity; public buttons also bind the current login generation. Open
+a new menu after expiry, account rename or restart. Old account-reset buttons
+cannot perform an account-wide reset.
+
+The service enforces ownership, slot limits and the final-slot rule. Ban state,
+expiry and strike count appear in the device menu. Slot names are not physical
+identity, client/platform metadata is spoofable, and subscription fetches do not
+prove proxy activity. Sharing-policy Telegram alerts are separate from Discord
+availability and never block security state transitions.
   
 ## Upgrade from the separate bot
   
@@ -55,6 +79,8 @@ schema migration is needed. Discord startup is independent of API route registra
 4. Start the main service. Remove the old config/binary after checking commands.  
   
 Discord language strings live in the `discord` section of `lang.jsonc`.  
+The `publicbot` section's English/Russian `device_*` strings are shared as
+defaults; matching keys under `discord.public` override them.
 `PATH_LANG` overrides the shared language file, including Discord strings. If you  
 previously used `PATH_DISCORD_LANG`, merge its contents into that section.  
 Implementation: `src/bots/discord/`. See [public API](../../../docs/API.md) and  

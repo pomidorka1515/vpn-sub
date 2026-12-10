@@ -59,7 +59,6 @@ class AdminUserEditingMixin(AdminFeatureMixin):
                 f"Upload: {up} MB | Download: {down} MB\n"
                 f"WL Upload: {wl_up} MB | Download: {wl_down} MB\n"
                 f"Отпечаток: <code>{fingerprint}</code>\n"
-                f"Ссылка: <code>{info.link}&lang=ru</code>\n"
             )
             markup = types.InlineKeyboardMarkup(row_width=2)
             markup.add(  # pyright: ignore[reportUnknownMemberType]
@@ -70,6 +69,7 @@ class AdminUserEditingMixin(AdminFeatureMixin):
                 types.InlineKeyboardButton("🔙 В меню", callback_data="cancel"),
             )
             await self.bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+            await self.device_open(chat_id, chat_id, username, admin=True)
         except AppError as error:
             await self._send_message(
                 chat_id,

@@ -3,12 +3,15 @@ from __future__ import annotations
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 import discord
 
 from bots.discord.composition import PublicFeatureMixin
 from util import compare
+
+if TYPE_CHECKING:
+    from bots.discord.sessions import SessionGeneration
 
 __all__ = ["PublicAccountMixin"]
 
@@ -20,7 +23,7 @@ class PendingConfirmation:
     nonce: str
     action: Literal["logout", "reset"]
     token: str
-    generation: object
+    generation: SessionGeneration
     expires: float
 
 
@@ -117,19 +120,7 @@ class PublicAccountMixin(PublicFeatureMixin):
         )
 
     async def cmd_reset(self, interaction: discord.Interaction) -> None:
-        nonce = self._new_confirmation(interaction.user.id, "reset")
-        if nonce is None:
-            await self._reply_key(
-                interaction,
-                "cancelled" if interaction.user.id in self._confirmation_busy else "not_logged_in",
-            )
-            return
-        lang = self.get_lang(interaction.user.id)
-        await self._reply_key(
-            interaction,
-            "confirm_reset",
-            view=self.confirm_view(lang, "reset", nonce),
-        )
+        await self.cmd_sub(interaction)
 
     async def cmd_delete(self, interaction: discord.Interaction) -> None:
         lang = self.get_lang(interaction.user.id)
@@ -149,6 +140,10 @@ class PublicAccountMixin(PublicFeatureMixin):
         action: str,
         nonce: str,
     ) -> None:
+        if action == "reset":
+            self._pending_confirmations.pop(interaction.user.id, None)
+            await self._reply_key(interaction, "cancelled")
+            return
         uid = interaction.user.id
         pending = self._pending_confirmations.get(uid)
         if pending is None or pending.action != action or not compare(pending.nonce, nonce):
@@ -177,10 +172,7 @@ class PublicAccountMixin(PublicFeatureMixin):
             ):
                 await self._reply_key(interaction, "cancelled")
                 return
-            if pending.action == "logout":
-                await self.sub.account_svc.logout(username)
-            else:
-                await self.sub.business_svc.reset_user(username)
+            await self.sub.account_svc.logout(username)
             if self.sessions.get(uid).generation is pending.generation:
                 self.sessions.clear_token(uid)
             lang = self.get_lang(uid)

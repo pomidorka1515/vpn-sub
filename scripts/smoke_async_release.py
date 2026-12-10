@@ -293,15 +293,27 @@ async def smoke(command: Sequence[str], directory: Path, *, checkout: bool) -> N
                     # quota-bearing account while stopped so restart must poll.
                     db.execute(
                         """INSERT INTO users
-                        (username, uuid, token, fingerprint, displayname, bw_limit_gb)
-                        VALUES (?, ?, ?, ?, ?, ?)""",
+                        (username, account_id, fingerprint, displayname, bw_limit_gb)
+                        VALUES (?, ?, ?, ?, ?)""",
                         (
                             "smoke",
-                            "00000000-0000-4000-8000-000000000001",
-                            "smoke-subscription-token-not-a-production-secret",
+                            "smoke-account",
                             "chrome",
                             "Smoke",
                             1,
+                        ),
+                    )
+                    db.execute(
+                        """INSERT INTO devices
+                        (id, account_id, label, panel_email, uuid, token, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 1, 1)""",
+                        (
+                            "smoke-device",
+                            "smoke-account",
+                            "Smoke device",
+                            "smoke",
+                            "00000000-0000-4000-8000-000000000001",
+                            "smoke-subscription-token-not-a-production-secret",
                         ),
                     )
                 panel_requests.clear()

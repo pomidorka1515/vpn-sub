@@ -78,6 +78,9 @@ class AdminRoutingMixin(AdminFeatureMixin):
         if not await self.require_admin(interaction):
             return
         data = self._custom_id(interaction)
+        if data.startswith("admin:device:"):
+            await self.admin_device_interaction(interaction, data.removeprefix("admin:device:"))
+            return
         if not data:
             return
         try:
@@ -97,6 +100,9 @@ class AdminRoutingMixin(AdminFeatureMixin):
         if not await self.require_admin(interaction):
             return
         custom_id = self._custom_id(interaction)
+        if custom_id.startswith("admin:device:"):
+            await self.admin_device_interaction(interaction, custom_id.removeprefix("admin:device:"), value=self.modal_values(interaction).get("value", ""))
+            return
         route = (
             custom_id.rsplit(":", 1)[0]
             if custom_id.startswith(
@@ -151,7 +157,7 @@ class AdminRoutingMixin(AdminFeatureMixin):
 
     async def _handle_reset_user(self, data: str, interaction: discord.Interaction) -> None:
         del data
-        modal = discord.ui.Modal(title="Сброс пользователя", custom_id="admin:modal:reset_user")
+        modal = discord.ui.Modal(title="Устройства и безопасность", custom_id="admin:modal:reset_user")
         modal.add_item(
             discord.ui.TextInput(
                 label="Username",

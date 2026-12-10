@@ -296,7 +296,7 @@ class SysUtil:
         that belongs to the thread rather than the shared process maps.
         """
         # keep the ignore below: PROCFS_PATH is not present on android (causes a false mypy error)
-        path = f"{psutil.PROCFS_PATH}/{pid}/task/{tid}/status" # type: ignore[attr-defined]
+        path = f"{psutil.PROCFS_PATH}/{pid}/task/{tid}/status" # type: ignore[unused-ignore, attr-defined]
         try:
             with Path(path).open(encoding="utf-8", errors="replace") as status:
                 for line in status:

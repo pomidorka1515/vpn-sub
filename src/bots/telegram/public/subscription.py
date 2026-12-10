@@ -1,13 +1,10 @@
-"""Public subscription information workflows."""
+"""Public subscription information and explicit device selection."""
 
 from __future__ import annotations
 
 import time
-import urllib.parse
 
-from telebot import types
-
-from util import fmt_bytes, fmt_timestamp, make_qr
+from util import fmt_bytes, fmt_timestamp
 
 from ..composition import PublicFeatureMixin
 
@@ -15,37 +12,27 @@ __all__ = ["PublicSubscriptionMixin"]
 
 
 class PublicSubscriptionMixin(PublicFeatureMixin):
-    """Subscription-link and account-information workflows."""
-
     async def send_info(self, chat_id: int, uid: int, lang: str) -> None:
         t = self.TEXTS[lang]
         info = await self.sub.telegram_svc.get_info_telegram(uid)
         if not info:
             return
-        daystext = t["days_word"]
         unlimited = f"<i>{t['unlimited']}</i>"
 
         def quota(used: float, limit: int) -> str:
-            if not limit:
-                return unlimited
-            return f"{fmt_bytes(used)} / {limit} GB"
+            return f"{fmt_bytes(used)} / {limit} GB" if limit else unlimited
 
         if info.time:
             days_left = str((info.time - int(time.time())) // 86400)
-            date_end = fmt_timestamp(info.time)
-            time_str = f"{days_left} {daystext} ({date_end})"
+            time_str = f"{days_left} {t['days_word']} ({fmt_timestamp(info.time)})"
         else:
             time_str = t["lifetime"]
-
-        status = "🟢" if info.enabled else "🔴"
-        wl_status = "🟢" if info.wl_enabled else "🔴"
-        online = "🟢" if info.online else "🔴"
         bw = info.bandwidth
         text = t["info_text"].format(
             username=info.displayname,
-            status=status,
-            wl_status=wl_status,
-            online=online,
+            status="🟢" if info.enabled else "🔴",
+            wl_status="🟢" if info.wl_enabled else "🔴",
+            online="🟢" if info.online else "🔴",
             total=fmt_bytes(bw.total.total),
             monthly=quota(bw.monthly, bw.limit),
             wl_total=fmt_bytes(bw.wl_total.total),
@@ -58,35 +45,11 @@ class PublicSubscriptionMixin(PublicFeatureMixin):
             fingerprint=info.fingerprint,
         )
         await self.bot.send_message(
-            chat_id,
-            text,
-            parse_mode="HTML",
-            reply_markup=await self.get_menu(uid),
+            chat_id, text, parse_mode="HTML", reply_markup=await self.get_menu(uid)
         )
 
     async def send_link(self, chat_id: int, uid: int, lang: str) -> None:
-        t = self.TEXTS[lang]
-        info = await self.sub.telegram_svc.get_info_telegram(uid)
-        if not info:
-            return
-
-        conf = self.cfg.view()
-        sub_uri = conf["uri"].strip("/")
-        domain = conf["domain"].rstrip("/")
-
-        link = f"{domain}/{sub_uri}?token={info.token}&lang={lang}"
-
-        qr = await self.sub.res.offloads.rendering.run(make_qr, link)
-
-        text = t["get_sub_text"].format(link=link)
-
-        domain = conf["domain"]
-        markup = types.InlineKeyboardMarkup(row_width=2)
-        markup.add(  # pyright: ignore[reportUnknownMemberType]
-            types.InlineKeyboardButton(t["get_sub_btn_link"], url=link),
-            types.InlineKeyboardButton(
-                t["get_sub_btn_happ"],
-                url=f"{domain}/{sub_uri}/redirect?url={urllib.parse.quote(link)}&prefix={urllib.parse.quote('happ://add/')}",
-            ),
-        )
-        await self.bot.send_photo(chat_id, qr, text, parse_mode="Markdown", reply_markup=markup)
+        del lang
+        username = await self.sub.telegram_svc.get_username_telegram(uid)
+        if isinstance(username, str):
+            await self.device_open(chat_id, uid, username, admin=False)

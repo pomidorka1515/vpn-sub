@@ -220,7 +220,7 @@ async def test_text_handlers_build_menus_and_prompts(
     assert telegram.send_message.call_args.kwargs["reply_markup"] == "menu"
 
     await mixin._handle_reset(message, 42, "en")
-    assert cast(MagicMock, mixin._expect).call_args.args[1] is mixin.step_reset
+    cast(MagicMock, mixin.send_link).assert_called_once_with(7, 42, "en")
     await mixin._handle_support(message, 42, "en")
     assert telegram.send_message.call_args.kwargs["parse_mode"] == "HTML"
     await mixin._handle_logout(message, 42, "en")
@@ -237,7 +237,7 @@ async def test_text_handlers_build_menus_and_prompts(
     await mixin._handle_delete(message, 42, "en")
     assert cast(MagicMock, mixin._expect).call_args.args[1] is mixin.step_delete
     await mixin._handle_get_subscription(message, 42, "en")
-    cast(MagicMock, mixin.send_link).assert_called_once_with(7, 42, "en")
+    assert cast(MagicMock, mixin.send_link).call_count == 2
     await mixin._handle_chart(message, 42, "en")
     assert [
         button.callback_data
@@ -247,7 +247,7 @@ async def test_text_handlers_build_menus_and_prompts(
 
 
 @pytest.mark.asyncio
-async def test_send_link_builds_qr_and_happ_redirect() -> None:
+async def test_send_link_requires_account_and_opens_explicit_selection() -> None:
     mixin = PublicSubscriptionMixin.__new__(PublicSubscriptionMixin)
     telegram = telegram_mock()
     subscription = subscription_mock()
@@ -262,20 +262,8 @@ async def test_send_link_builds_qr_and_happ_redirect() -> None:
     await mixin.send_link(7, 42, "en")
     telegram.send_photo.assert_not_called()
 
-    subscription.telegram_svc.get_info_telegram.return_value = SimpleNamespace(token="tok")
-
-    def qr(link: str) -> bytes:
-        return b"qr:" + link.encode()
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(
-            "bots.telegram.public.subscription.make_qr",
-            qr,
-        )
-        await mixin.send_link(7, 42, "en")
-    photo = telegram.send_photo.call_args.args[1]
-    assert b"token=tok&lang=en" in photo
-    buttons = telegram.send_photo.call_args.kwargs["reply_markup"].inline_keyboard
-    urls = [button.url for row in buttons for button in row]
-    assert urls[0].endswith("/sub?token=tok&lang=en")
-    assert "prefix=happ%3A//add/" in urls[1]
+    setattr(mixin, "device_open", AsyncMock())
+    subscription.telegram_svc.get_username_telegram.return_value = "alice"
+    await mixin.send_link(7, 42, "en")
+    cast(MagicMock, mixin.device_open).assert_awaited_once_with(7, 42, "alice", admin=False)
+    telegram.send_photo.assert_not_called()

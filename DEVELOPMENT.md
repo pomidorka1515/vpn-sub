@@ -214,6 +214,37 @@ not stored as device metadata or logged on token-bearing requests. Writes are
 coalesced to at most once per minute per device, so metadata can lag and can be
 unknown; a failed metadata write does not prevent subscription delivery.
 
+### Bot device workflows and policy delivery
+
+`src/bots/devices.py` owns the shared Telegram/Discord device workflow. Bots
+resolve public ownership or their trusted admin whitelist at every callback and
+text/modal continuation, then call `DeviceService`; there is no primary-slot
+fallback. Opaque one-use handles bind the actor, immutable account identity,
+login authority and a five-minute expiry. The handle registry is capped at
+2,048 entries per bot. Device mutation identity checks share the core account
+mutation lock, preventing rename/deletion/recreation from retargeting a prompt.
+Limits and the final-slot rule remain authoritative in the backend. Links are
+explicit actions, never ordinary information/list output. QR generation uses
+the rendering pool and rechecks the credential before sending. Discord device
+responses are always ephemeral; Telegram handlers only accept private chats.
+Telegram retains the link/Happ buttons, and Discord provides a Happ import URI.
+
+`record_security_event()` atomically enqueues conflict-start, ban, unban and
+admin-ban-lift notices in `app_metadata` alongside the durable event. The
+runtime-owned `SecurityNotifications` worker sends them using the existing
+public Telegram language/preferences and admin whitelist/HTML transport.
+It uses one worker, batches of at most 16 events, ten-second external waits,
+eight attempts and a one-day event lifetime. The durable outbox is capped at
+2,048 events, with overflow recorded as a fixed delivery-failure event.
+Recipient acceptance survives restart, so retries skip already accepted user
+and admin deliveries. Telegram has no transactional acknowledgement with
+SQLite: a crash after API acceptance but before its checkpoint can duplicate
+that delivery. Delivery failures and exhausted budgets are observable without
+logging transport exception bodies, tokens, UUIDs, raw IPs or user agents.
+Absent/disconnected bots cannot block account mutations. The source-only
+detector and its transition producers are implemented separately in device-plan
+step 14; the delivery worker also handles the existing admin ban-lift event.
+
 ### Release mixin architecture contract
 
 **Do not rewrite the Discord, Telegram, database, or API mixin architecture without

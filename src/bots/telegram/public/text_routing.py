@@ -129,14 +129,7 @@ class PublicTextRoutingMixin(PublicFeatureMixin):
         )
 
     async def _handle_reset(self, message: types.Message, uid: int, lang: str) -> None:
-        del uid
-        t = self.TEXTS[lang]
-        msg = await self.bot.send_message(
-            message.chat.id,
-            t["confirm_reset"],
-            reply_markup=types.ReplyKeyboardRemove(),
-        )
-        self._expect(msg, self.step_reset)  # pyright: ignore[reportUnknownMemberType]
+        await self.send_link(message.chat.id, uid, lang)
 
     async def _handle_support(self, message: types.Message, uid: int, lang: str) -> None:
         del uid

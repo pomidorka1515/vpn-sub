@@ -27,14 +27,29 @@ async def test_info_resolves_persisted_token_and_reads_fresh_stats(guild_id: int
 
 
 @pytest.mark.asyncio
-async def test_subscription_uses_shared_qr_rendering() -> None:
+async def test_subscription_requires_device_selection_before_revealing_credentials() -> None:
     bot, _, _, sub = make_bots()
     fake = FakeInteraction(guild_id=123)
     await bot.cmd_sub(cast(discord.Interaction, fake))
-    sub.business_svc.get_info.assert_awaited_once_with("alice")
-    assert fake.response.messages[-1]["file"] is not None
+    sub.business_svc.get_info.assert_not_awaited()
+    assert "file" not in fake.response.messages[-1]
+    assert "token=" not in str(fake.response.messages)
     assert fake.response.messages[-1]["ephemeral"] is True
     await bot.rendering.close()
+
+
+@pytest.mark.asyncio
+async def test_device_menu_cannot_bind_old_account_to_a_replacement_session() -> None:
+    bot, _, store, sub = make_bots()
+
+    async def lookup(token: str) -> str:
+        store.set_token(7, "replacement-session")
+        return "alice"
+
+    sub.user_svc.auth_token_to_user.side_effect = lookup
+    await bot.cmd_sub(cast(discord.Interaction, FakeInteraction()))
+    cast(AsyncMock, bot.device_flows.open).assert_not_awaited()
+    assert store.token(7) == "replacement-session"
 
 
 @pytest.mark.asyncio

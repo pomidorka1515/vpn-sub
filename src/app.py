@@ -198,6 +198,11 @@ async def create_application(
         for name, bot in (("admin bot", admin_bot), ("public bot", public_bot)):
             if bot is not None:
                 await open_resource(OwnedResource(name, bot, quiesce=bot.close))
+        if options.start_background:
+            from notify.security import SecurityNotifications
+
+            security_delivery = SecurityNotifications(sub, lang, public_bot, admin_bot)
+            await open_resource(OwnedResource("security notifications", security_delivery, quiesce=security_delivery.close))
         discord_bot = (
             DiscordApplication(
                 sub,

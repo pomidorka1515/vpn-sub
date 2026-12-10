@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 def _message(text: str, chat_id: int = 7) -> types.Message:
     return cast(
         types.Message,
-        SimpleNamespace(text=text, chat=SimpleNamespace(id=chat_id), message_id=11),
+        SimpleNamespace(text=text, chat=SimpleNamespace(id=chat_id), from_user=SimpleNamespace(id=chat_id), message_id=11),
     )
 
 
@@ -68,6 +68,7 @@ def users() -> tuple[AdminUsersMixin, MagicMock, MagicMock]:
     telegram = telegram_mock()
     subscription = subscription_mock()
     setattr(mixin, "_expect", MagicMock())
+    setattr(mixin, "device_open", AsyncMock())
     setattr(mixin, "_clear_steps", MagicMock())
     mixin.bot = telegram
     mixin.sub = subscription
@@ -443,14 +444,10 @@ async def test_reset_and_add_user_flow(
     await mixin._step_reset_user(_message("/start"))
     telegram.send_message.assert_not_called()
 
-    subscription.business_svc.reset_user.side_effect = NotFoundError("missing")
-    await mixin._step_reset_user(_message("alice"))
-    assert "missing" in telegram.send_message.call_args.args[1]
-
-    subscription.business_svc.reset_user.side_effect = None
-    subscription.business_svc.reset_user.return_value = SimpleNamespace(token="tok", uuid="uid")
+    setattr(mixin, "device_open", AsyncMock())
     await mixin._step_reset_user(_message(" alice "))
-    assert "tok" in telegram.send_message.call_args.args[1]
+    cast(MagicMock, mixin.device_open).assert_awaited_once()
+    subscription.business_svc.reset_user.assert_not_called()
 
     subscription.user_svc.isuser.return_value = True
     await mixin._step_add_user_name(_message("alice"))

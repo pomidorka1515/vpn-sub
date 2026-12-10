@@ -65,46 +65,9 @@ class PublicAccountMixin(PublicFeatureMixin):
             )
 
     async def step_reset(self, message: types.Message) -> None:
-        text = cast(str, message.text)
-        if text.startswith("/"):
-            return await self.cmd_start(message)
         uid = cast(types.User, message.from_user).id
         lang = await self.get_lang(uid)
-        t = self.TEXTS[lang]
-
-        confirm = t["reset_confirm_input"]  # string they need to say
-        userinput = text.strip().lower()
-        if userinput == confirm.lower():
-            try:
-                username = await self.sub.telegram_svc.get_username_telegram(uid)
-                if not isinstance(username, str):
-                    return None
-                await self.sub.business_svc.reset_user(username)
-                await self.bot.send_message(
-                    message.chat.id,
-                    t["reset_success"],
-                    reply_markup=await self.get_menu(uid),
-                )
-            except AppError as error:
-                await self._send_message(
-                    message.chat.id,
-                    error.message,
-                    reply_markup=await self.get_menu(uid),
-                )
-            except Exception:
-                self.log.critical("reset_user failed", exc_info=True)
-                await self._send_message(
-                    message.chat.id,
-                    t["error_generic"],
-                    reply_markup=await self.get_menu(uid),
-                )
-        else:
-            await self.bot.send_message(
-                message.chat.id,
-                t["cancelled"],
-                reply_markup=await self.get_menu(uid),
-            )
-            return None
+        await self.send_link(message.chat.id, uid, lang)
 
     async def step_bonus(self, message: types.Message) -> None:
         text = cast(str, message.text)

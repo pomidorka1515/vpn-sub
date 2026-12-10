@@ -17,10 +17,8 @@ if TYPE_CHECKING:
 async def prompt(bot: DiscordPublicBot, action: str) -> str:
     fake = FakeInteraction()
     interaction = cast(discord.Interaction, fake)
-    if action == "reset":
-        await bot.cmd_reset(interaction)
-    else:
-        await bot.cmd_logout(interaction)
+    assert action == "logout"
+    await bot.cmd_logout(interaction)
     view = cast(discord.ui.View, fake.response.messages[-1]["view"])
     button = cast(discord.ui.Button[discord.ui.View], view.children[0])
     assert button.custom_id is not None
@@ -34,7 +32,7 @@ async def click(bot: DiscordPublicBot, custom_id: str, user_id: int = 7) -> Fake
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["reset", "logout"])
+@pytest.mark.parametrize("action", ["logout"])
 @pytest.mark.parametrize("new_token", ["other-account", "token"])
 async def test_session_switch_or_same_account_relogin_invalidates_prompt(
     action: str,
@@ -50,7 +48,7 @@ async def test_session_switch_or_same_account_relogin_invalidates_prompt(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["reset", "logout"])
+@pytest.mark.parametrize("action", ["logout"])
 async def test_valid_confirmation_is_single_use_even_with_concurrent_clicks(action: str) -> None:
     bot, _, store, sub = make_bots()
     custom_id = await prompt(bot, action)
@@ -67,7 +65,7 @@ async def test_valid_confirmation_is_single_use_even_with_concurrent_clicks(acti
     await asyncio.wait_for(entered.wait(), 1)
     await click(bot, custom_id)
     blocked = FakeInteraction()
-    await bot.cmd_reset(cast(discord.Interaction, blocked))
+    await bot.cmd_logout(cast(discord.Interaction, blocked))
     assert "view" not in blocked.response.messages[-1]
     release.set()
     await first
@@ -83,7 +81,7 @@ async def test_valid_confirmation_is_single_use_even_with_concurrent_clicks(acti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["reset", "logout"])
+@pytest.mark.parametrize("action", ["logout"])
 async def test_expired_confirmation_does_not_mutate(
     action: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -98,7 +96,7 @@ async def test_expired_confirmation_does_not_mutate(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["reset", "logout"])
+@pytest.mark.parametrize("action", ["logout"])
 async def test_session_change_during_lookup_does_not_mutate(action: str) -> None:
     bot, _, store, sub = make_bots()
     custom_id = await prompt(bot, action)
@@ -115,7 +113,7 @@ async def test_session_change_during_lookup_does_not_mutate(action: str) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["reset", "logout"])
+@pytest.mark.parametrize("action", ["logout"])
 async def test_session_change_during_mutation_does_not_clear_new_session(action: str) -> None:
     bot, _, store, sub = make_bots()
     custom_id = await prompt(bot, action)
@@ -133,7 +131,7 @@ async def test_session_change_during_mutation_does_not_clear_new_session(action:
 @pytest.mark.asyncio
 async def test_confirmation_is_bound_to_user_and_latest_prompt_and_can_be_cancelled() -> None:
     bot, _, store, sub = make_bots()
-    first = await prompt(bot, "reset")
+    first = await prompt(bot, "logout")
     second = await prompt(bot, "logout")
     assert first != second
     store.set_token(8, "token")
@@ -160,7 +158,7 @@ def test_confirmation_rate_limits_ignore_nonce() -> None:
 @pytest.mark.asyncio
 async def test_language_change_preserves_confirmation() -> None:
     bot, _, store, sub = make_bots()
-    custom_id = await prompt(bot, "reset")
+    custom_id = await prompt(bot, "logout")
     store.set_lang(7, "ru")
     await click(bot, custom_id)
-    sub.business_svc.reset_user.assert_awaited_once_with("alice")
+    sub.account_svc.logout.assert_awaited_once_with("alice")

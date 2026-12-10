@@ -31,10 +31,17 @@ class DiscordLanguage:
         return thaw(self.snapshot())
 
     def snapshot(self) -> DiscordLangConfig:
-        language = self.language.snapshot().get("discord")
+        document = self.language.snapshot()
+        language = document.get("discord")
         if language is None:
             raise ValueError("Discord language section missing from lang.jsonc") from None
-        return language
+        result = thaw(language)
+        for lang, texts in document["publicbot"].items():
+            target = result["public"].setdefault(lang, {})
+            for key, value in texts.items():
+                if key.startswith("device_"):
+                    target.setdefault(key, value)
+        return result
 
 
 class DiscordApplication:

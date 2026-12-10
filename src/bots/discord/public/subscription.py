@@ -3,12 +3,12 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-import discord
-
 from bots.discord.composition import PublicFeatureMixin
-from util import fmt_bytes, fmt_timestamp, make_qr
+from util import fmt_bytes, fmt_timestamp
 
 if TYPE_CHECKING:
+    import discord
+
     from custom_types import UserInfo
 
 __all__ = ["PublicSubscriptionMixin"]
@@ -80,28 +80,43 @@ class PublicSubscriptionMixin(PublicFeatureMixin):
 
     async def send_sub(self, interaction: discord.Interaction) -> None:
         uid = interaction.user.id
-        token = self.sessions.token(uid)
-        if not token:
-            await self._reply_key(interaction, "not_logged_in")
+        if not await self.require_login(interaction):
             return
         await self._defer(interaction, ephemeral=True)
-        obj = await self.sub.business_svc.get_info(await self.username(interaction))
-        link = obj.link
         lang = self.get_lang(uid)
-        t = self.TEXTS[lang]
-        conf = self.cfg.view()
-        qr_link = f"{conf['domain']}/{conf['uri'].strip('/')}?token={obj.token}&lang={lang}"
-        qr = await self.rendering.run(make_qr, qr_link)
-        view = discord.ui.View(timeout=None)
-        content = t.get("get_sub_text")
-        if link:
-            if link.startswith(("http://", "https://")):
-                view.add_item(discord.ui.Button(label=t.get("get_sub_btn_link", "Open"), url=link))
-            happ = link if link.startswith("happ://") else f"happ://add/{link}"
-            extra = t.get("get_sub_btn_happ", "Happ")
-            content = f"{content}\n\n{extra}: `{happ}`" if content else f"{extra}: `{happ}`"
-        file = discord.File(qr, filename="qr.png")
-        await self._respond(interaction, content, view=view, file=file, ephemeral=True)
+        session = self.sessions.get(uid)
+        username = await self.username(interaction)
+        if self.sessions.get(uid).generation is not session.generation:
+            return
+        screen = await self.device_flows.open(
+            uid, username, session.generation, self.TEXTS[lang]
+        )
+        if self.sessions.get(uid).generation is not session.generation:
+            return
+        await self.device_send(interaction, screen)
+
+    async def device_interaction(
+        self, interaction: discord.Interaction, key: str, *, value: str | None = None
+    ) -> None:
+        if not await self.require_login(interaction):
+            return
+        uid = interaction.user.id
+        session = self.sessions.get(uid)
+        await self.username(interaction)
+        if self.sessions.get(uid).generation is not session.generation:
+            return
+        if not self.device_flows.needs_prompt(key, value):
+            await self._defer(interaction, ephemeral=True)
+            if not interaction.response.is_done():
+                return
+        screen = await self.device_flows.run(
+            key,
+            uid,
+            session.generation,
+            self.TEXTS[self.get_lang(uid)],
+            value=value,
+        )
+        await self.device_send(interaction, screen)
 
     async def cmd_sub(self, interaction: discord.Interaction) -> None:
         await self.send_sub(interaction)

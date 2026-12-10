@@ -212,7 +212,6 @@ class AdminUsersMixin(AdminFeatureMixin):
         status = "🟢 Включен" if typed.enabled else "🔴 Отключен"
         wl_status = "🟢 Включен" if typed.wl_enabled else "🔴 Отключен"
         online = "🟢 Да" if typed.online else "🔴 Нет"
-        link = typed.link
         text = (
             f"ℹ️ **Информация о `{username}`**\n\n"
             f"Имя: `{typed.displayname}`\n"
@@ -226,7 +225,6 @@ class AdminUsersMixin(AdminFeatureMixin):
             f"Upload: {total.upload} MB | Download: {total.download} MB\n"
             f"WL Upload: {wl_total.upload} MB | Download: {wl_total.download} MB\n"
             f"Отпечаток: `{typed.fingerprint}`\n"
-            f"Ссылка: `{link}`\n"
         )
         view = discord.ui.View(timeout=None)
         view.add_item(
@@ -244,6 +242,7 @@ class AdminUsersMixin(AdminFeatureMixin):
             ),
         )
         await self._respond(interaction, text, view=view)
+        await self.admin_devices_open(interaction, username)
 
     async def _cb_del_user(self, interaction: discord.Interaction, username: str) -> None:
         await self._defer(interaction)
@@ -589,13 +588,24 @@ class AdminUsersMixin(AdminFeatureMixin):
         if not username:
             await self._respond(interaction, "❌ Введите username.", view=self.main_menu_view())
             return
-        await self._defer(interaction)
-        obj = await self.sub.business_svc.reset_user(username)
-        await self._respond(
-            interaction,
-            f"✅ Пользователь был сброшен.\n\nToken: `{obj.token}`\nUUID: `{obj.uuid}`",
-            view=self.main_menu_view(),
-        )
+        await self.admin_devices_open(interaction, username)
+
+    async def admin_devices_open(self, interaction: discord.Interaction, username: str) -> None:
+        if not await self.require_admin(interaction):
+            return
+        await self._defer(interaction, ephemeral=True)
+        screen = await self.device_flows.open(interaction.user.id, username, "admin", self.lang_cfg.view()["public"]["ru"], admin=True)
+        await self.device_send(interaction, screen, admin=True)
+
+    async def admin_device_interaction(self, interaction: discord.Interaction, key: str, *, value: str | None = None) -> None:
+        if not await self.require_admin(interaction):
+            return
+        if not self.device_flows.needs_prompt(key, value):
+            await self._defer(interaction, ephemeral=True)
+            if not interaction.response.is_done():
+                return
+        screen = await self.device_flows.run(key, interaction.user.id, "admin", self.lang_cfg.view()["public"]["ru"], admin=True, value=value)
+        await self.device_send(interaction, screen, admin=True)
 
     async def handle_add_user_modal(self, interaction: discord.Interaction) -> None:
         values = self.modal_values(interaction)
