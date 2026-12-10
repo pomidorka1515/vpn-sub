@@ -261,7 +261,19 @@ Links and QR responses use `Cache-Control: no-store`. Client and platform are
 untrusted fetch metadata; `null` means unknown. Timestamps are Unix seconds.
 
 Security status: `{banned, ban_started_at, ban_expires_at, strikes,
-last_violation_at, reason, offending_device_id, reconciliation_pending}`.
+last_violation_at, reason, offending_device_id, reconciliation_pending,
+detection_status, detection_checked_at, detection_heuristic,
+detection_live_verified, conflict_pending, conflict_device_id}`.
+
+`detection_status` is `unknown`, `disabled`, `degraded`, or `heuristic`.
+`detection_checked_at` is the Unix time of the last source-read attempt (nullable),
+not the time the browser last fetched status. `detection_heuristic` is always
+true and `detection_live_verified` always false: successful API reads cannot
+establish live scanner health or simultaneous connections. Missing, invalid or
+stale sources reset pending windows. `conflict_pending` and its nullable slot ID
+describe a current valid warning window, not a ban. Detection health and
+`reconciliation_pending` are independent of `banned`. See the
+[operator policy](../README.md#device-slots-and-source-only-anti-sharing).
 Nullable fields are `null` when unavailable. A pending panel operation may return
 502 or 503; retry/recovery must complete before the device becomes usable.
 If a mutation commits but its audit write fails, HTTP 202 returns

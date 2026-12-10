@@ -360,6 +360,80 @@ commit. Remote `$schema` URLs are rejected. Put panel tokens, bot tokens,
 `bot` and `publicbot` are optional. Omit either key, or leave its token empty,
 to run without that bot.
 
+### Device slots and source-only anti-sharing
+
+A slot is an account-owned credential, **not a verified physical device**.
+Each slot has its own subscription URL and VLESS identity. Increase the user's
+device limit before asking them to create separate slots. Existing shared URLs
+remain one slot after migration and are immediately subject to this policy.
+Users should create separate slots and import each slot's URL on its intended
+installation; never distribute one slot's URL to several people.
+
+The optional `anti_sharing` object is live-reloadable through the configuration
+UI/API. Omitted fields use these defaults; durations are **seconds**:
+
+| Field | Default | Allowed range |
+| --- | ---: | --- |
+| `enabled` | `true` | boolean |
+| `poll_seconds` | 15 | 5–60 |
+| `conflict_seconds` | 300 | 30–86,400, at least twice the poll interval |
+| `initial_ban_seconds` | 3,600 | 60–604,800 |
+| `multiplier` | 2 | integer 1–10 |
+| `max_ban_seconds` | 86,400 | 60–2,592,000; at least the initial duration |
+| `strike_reset_seconds` | 2,592,000 | 60–31,536,000; at least the ban cap |
+
+For a single slot, two distinct public IPs observed within the last 120 seconds
+across configured panels/nodes start a warning. IPv4-mapped IPv6 is normalized,
+and the same address on multiple nodes counts once. Different slots do not
+share a conflict timer. Uninterrupted valid polls must sustain the condition for
+the full conflict window before an account-wide ban disables **all** slots,
+including whitelist access. The pair of addresses need not stay the same.
+Each violation increments one account strike; duration grows by the multiplier,
+capped at `max_ban_seconds`. Quiet strike histories reset independently of event
+retention. Resetting/deleting slots does not lift a ban or erase strikes.
+
+This implementation requires the timestamped **3x-ui v3.12** batch attribution
+API (`POST /panel/api/clients/clientIpsByGuid`) and readable node/inbound
+inventories. Unsupported panels report degraded detection, not empty success.
+Coverage checks reject missing configured panels, missing expected node GUIDs,
+offline/stale-heartbeat nodes, malformed/future timestamps and nodes without any
+recent attribution. Completely idle sources may therefore report degraded; they
+cannot prove their scanner is working. This is intentionally conservative and
+can suspend detection globally until every required source is usable. Source
+reads use bounded concurrency, ten-second panel budgets, response-size limits
+and exponential failure backoff capped at five minutes. Ban recovery/retries
+continue at the configured polling cadence during that backoff.
+
+The dashboard, admin detail and bots distinguish a ban from detection health
+and pending panel enforcement. `heuristic` means the checked inputs passed the
+available tests, **not** verified live coverage. Missing/invalid/stale data,
+missed polls (over 1.5 intervals), topology/configuration changes, clock jumps
+and restart reset warning windows. A later valid conflict gets a new warning
+and a full window. Switching detection off never lifts an existing ban.
+At expiry, access is recomputed from current administrative, quota, expiry and
+device restrictions. Unreachable panels retain durable pending reconciliation
+and are retried. Admin ban lift and strike clearing are separate audited actions.
+In-process expiry also requires the remaining monotonic ban duration; restart
+uses the persisted wall-clock expiry, so correct system time remains essential.
+
+**This heuristic has not been validated on live panels and does not prove
+simultaneous connections.** Persisted observations can cause false bans after
+network/IPv6 changes; NAT, gateways, proxies and missing upstream collection can
+hide sharing. A successful HTTP read cannot prove that all scanners/descendants
+are reporting. In 3x-ui 3.10, disabling fail2ban collection can stop IP recording;
+that version's older data is not substituted for timestamped attribution here.
+Do not enable panel IP limits, firewall bans, or Xray restarts as a workaround.
+Established connections may survive credential disable/removal.
+
+Warnings, bans and recovery enqueue bounded Telegram notices using existing
+language/preferences and administrator recipients. Delivery cannot block policy
+state changes. Raw IPs exist only during bounded parsing, never in vpn-sub's
+SQLite security history, audit records, logs or alerts. Credential-free events
+are retained for up to 90 days while maintenance is running; panel storage and
+backups have independent retention. Preserve backups before schema upgrades;
+downgrading after device writes requires a coordinated backup restore, not an
+older binary pointed at the new database.
+
 ### Environment variables
 
 All path variables are **optional**. If omitted, runtime data defaults to the

@@ -241,9 +241,14 @@ and admin deliveries. Telegram has no transactional acknowledgement with
 SQLite: a crash after API acceptance but before its checkpoint can duplicate
 that delivery. Delivery failures and exhausted budgets are observable without
 logging transport exception bodies, tokens, UUIDs, raw IPs or user agents.
-Absent/disconnected bots cannot block account mutations. The source-only
-detector and its transition producers are implemented separately in device-plan
-step 14; the delivery worker also handles the existing admin ban-lift event.
+Absent/disconnected bots cannot block account mutations. `SecurityService` owns
+source-only detection and atomic ban/expiry transitions. BWatch schedules its
+live-configured polling; startup recovers durable restrictions before admission.
+It uses the panel background pool, bounded timestamped attribution parsing and
+fresh node/inbound inventories. Transient windows reset on uncertainty/restart;
+SQLite ban/reconciliation intent and notification work survive. Detection health
+is independent of access reconciliation. The worker also handles admin ban lift.
+See [operator semantics](README.md#device-slots-and-source-only-anti-sharing).
 
 ### Release mixin architecture contract
 

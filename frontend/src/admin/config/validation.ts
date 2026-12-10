@@ -109,6 +109,37 @@ function validServicePath(value: string): boolean {
 
 export function validateDraft(draft: ConfigObject): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
+  if (Object.hasOwn(draft, 'anti_sharing')) {
+    const policy = draft['anti_sharing'];
+    const bounds: Record<string, [number, number, number]> = {
+      poll_seconds: [5, 60, 15],
+      conflict_seconds: [30, 86400, 300],
+      initial_ban_seconds: [60, 604800, 3600],
+      multiplier: [1, 10, 2],
+      max_ban_seconds: [60, 2592000, 86400],
+      strike_reset_seconds: [60, 31536000, 2592000],
+    };
+    if (!isPlainObject(policy)) issues.push(issue('anti_sharing', t('config_err_required')));
+    else {
+      if (
+        Object.keys(policy).some((key) => key !== 'enabled' && !Object.hasOwn(bounds, key)) ||
+        (Object.hasOwn(policy, 'enabled') && typeof policy['enabled'] !== 'boolean')
+      )
+        issues.push(issue('anti_sharing', t('config_err_required')));
+      for (const [key, [min, max]] of Object.entries(bounds)) {
+        const value = policy[key];
+        if (value !== undefined && (!isInteger(value) || Number(value) < min || Number(value) > max))
+          issues.push(issue('anti_sharing', `${key}: ${String(min)}–${String(max)}`));
+      }
+      const number = (key: string) => Number(policy[key] ?? bounds[key]?.[2]);
+      if (
+        number('conflict_seconds') < 2 * number('poll_seconds') ||
+        number('initial_ban_seconds') > number('max_ban_seconds') ||
+        number('max_ban_seconds') > number('strike_reset_seconds')
+      )
+        issues.push(issue('anti_sharing', t('config_hint_anti_sharing')));
+    }
+  }
   [
     'uri',
     'api_uri',

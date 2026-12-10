@@ -14,6 +14,7 @@ export const RESTART_KEYS = [
   'salt',
 ];
 export const OPTIONAL_KEYS = [
+  'anti_sharing',
   'api_uri',
   'db_connections',
   'subscription_token_limit',
@@ -67,6 +68,7 @@ export const MAIN_SECTIONS: Array<[string, string[]]> = [
     ['api_token', 'api_admin_ui_auth', 'db_connections', 'subscription_token_limit', 'subscription_ip_limit', 'salt'],
   ],
   ['config_sec_lists', ['panel_alert_cooldown', 'fingerprints', 'bypass_packages', 'funny_strings', 'nodes']],
+  ['config_field_anti_sharing', ['anti_sharing']],
   ['config_sec_integrations', ['redis', 'bot', 'publicbot', 'discord', 'support_text']],
   ['config_sec_template', ['json_template', '$schema']],
 ];

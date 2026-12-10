@@ -1,4 +1,13 @@
 {
+    "anti_sharing": {
+        "enabled": true,
+        "poll_seconds": 15,
+        "conflict_seconds": 300,
+        "initial_ban_seconds": 3600,
+        "multiplier": 2,
+        "max_ban_seconds": 86400,
+        "strike_reset_seconds": 2592000
+    },
     "$schema": "../config.schema.json",
     "uri": "sub",
     "api_uri": "privapi",

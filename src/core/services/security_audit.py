@@ -49,12 +49,17 @@ def security_notice(kind: SecurityEvent, incident_id: str) -> str:
 
 
 async def record_security_event(
-    conn: Connection, account_id: str, kind: SecurityEvent, *, incident_id: str | None = None
+    conn: Connection, account_id: str, kind: SecurityEvent, *, incident_id: str | None = None,
+    device_id: str | None = None,
 ) -> bool:
     """Write only fixed event kinds and opaque random identifiers in the caller's transaction."""
     if incident_id is None:
         incident_id = uuid.uuid4().hex
     _validate_event(kind, incident_id)
+    if device_id is not None and await conn.row(
+        "SELECT 1 FROM devices WHERE id = ? AND account_id = ?", (device_id, account_id),
+    ) is None:
+        raise ValueError("Invalid security device reference") from None
     event_id = uuid.uuid5(uuid.NAMESPACE_OID, f"{account_id}:{incident_id}:{kind}").hex
     if await conn.row(
         "SELECT 1 FROM security_events WHERE id = ?",
@@ -69,7 +74,7 @@ async def record_security_event(
         state = await conn.row("SELECT offending_device_id, ban_expires_at FROM account_security WHERE account_id = ?", (account_id,))
         await conn.execute(
             "INSERT INTO app_metadata(key, value) VALUES (?, ?)",
-            (f"security_notice:{event_id}", json.dumps({"created_at": int(time.time()), "device": state[0] if state is not None else None, "expiry": state[1] if state is not None else None, "public_done": False, "admin_done": [], "attempts": 0})),
+            (f"security_notice:{event_id}", json.dumps({"created_at": int(time.time()), "device": device_id if device_id is not None else state[0] if state is not None else None, "expiry": state[1] if state is not None else None, "public_done": False, "admin_done": [], "attempts": 0})),
         )
         # A durable, bounded outbox: no per-poll work and no unbounded task fanout.
         dropped = await conn.execute(

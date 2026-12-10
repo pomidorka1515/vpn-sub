@@ -204,6 +204,22 @@ export function createAdminDevices(
         ? t('admin_security_unknown')
         : `${security['banned'] ? t('admin_security_banned') : t('admin_security_clear')} · ${t('admin_security_expiry')}: ${date(security['ban_expires_at'])} · ${t('admin_security_strikes')}: ${String(security['strikes'])} · ${t('admin_security_reason')}: ${typeof security['reason'] === 'string' ? security['reason'] : t('admin_device_unknown')} · ${t('admin_security_device')}: ${typeof security['offending_device_id'] === 'string' ? (list?.devices.find((d) => d.id === security?.['offending_device_id'])?.label ?? security['offending_device_id']) : t('admin_device_unknown')}${security['reconciliation_pending'] ? ' · ' + t('admin_security_pending') : ''}`;
     addText(root, 'p', secText, 'form-hint').setAttribute('role', 'status');
+    if (security) {
+      const state = security['detection_status'];
+      const known =
+        typeof state === 'string' && ['heuristic', 'degraded', 'disabled', 'unknown'].includes(state)
+          ? state
+          : 'unknown';
+      addText(
+        root,
+        'p',
+        t(
+          'security_detection_' + (security['conflict_pending'] === true && known === 'heuristic' ? 'conflict' : known),
+        ),
+        'form-hint',
+      );
+      addText(root, 'p', t('security_source_checked') + ': ' + date(security['detection_checked_at']), 'form-hint');
+    }
     const controls = addText(root, 'div', '', 'detail-actions');
     action(controls, 'admin_security_lift', 'user.security.lift', () => void mutate('lift'));
     action(controls, 'admin_security_clear_strikes', 'user.security.clear_strikes', () => void mutate('clear-strikes'));

@@ -89,6 +89,20 @@ def test_buffered_response_is_independent_and_case_insensitive() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
+async def test_opt_in_response_body_limit(endpoint: str) -> None:
+    transport = AiohttpPanelTransport()
+    await transport.start()
+    try:
+        with pytest.raises(aiohttp.ClientPayloadError, match="exceeds limit"):
+            await transport.request("GET", endpoint, max_response_bytes=1)
+        response = await transport.request("GET", endpoint, max_response_bytes=4096)
+        assert response.status_code == 200
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
 async def test_lifecycle_headers_url_and_normal_response() -> None:
     transport = FakePanelTransport(PanelResponse.from_json({"success": True}))
     panel = client(transport)

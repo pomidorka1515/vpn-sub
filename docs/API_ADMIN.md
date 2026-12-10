@@ -263,6 +263,15 @@ Response (success):
   
 ### Devices and security
 
+Security status includes the public detection-health and conflict-window fields
+documented in [API.md](API.md#devices-and-security). The optional top-level
+`anti_sharing` configuration object is writable through the existing main
+configuration permissions. Its durations are seconds; omitted fields use defaults.
+Validation enforces ranges and `conflict_seconds >= 2 * poll_seconds`,
+`initial_ban_seconds <= max_ban_seconds <= strike_reset_seconds`.
+Changes take effect without restart and reset conflict windows, not active bans.
+See [operator settings and limitations](../README.md#device-slots-and-source-only-anti-sharing).
+
 All routes require admin authorization and `user.read` plus the listed permission.
 `user` is the internal username; `device` is an ID from the device list. Rate
 limits are requests per minute. See [public device contracts](API.md#devices-and-security)

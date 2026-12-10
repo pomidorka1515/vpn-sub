@@ -290,8 +290,29 @@ describe('dashboard page', () => {
     });
     click('btnRefresh');
     await vi.waitFor(() => {
-      expect(required(document.getElementById('securityStatus')).textContent).toBe('security_unknown');
+      expect(required(document.getElementById('securityStatus')).textContent).toBe(
+        'security_unknown · security_detection_unknown',
+      );
     });
+  });
+  it('distinguishes degraded detection from the account ban state', async () => {
+    const { request, click, loaded } = setup();
+    await loaded();
+    request.mockImplementation((url) => {
+      const path = url instanceof Request ? url.url : url.toString();
+      if (path.endsWith('/stats')) return Promise.resolve(ok(stats));
+      if (path.endsWith('/devices')) return Promise.resolve(ok(deviceList));
+      if (path.endsWith('/security'))
+        return Promise.resolve(
+          ok({ banned: false, ban_expires_at: null, reconciliation_pending: false, detection_status: 'degraded' }),
+        );
+      return Promise.resolve(Response.json({ success: false }, { status: 503 }));
+    });
+    click('btnRefresh');
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('securityStatus')).textContent).toContain('security_detection_degraded');
+    });
+    expect(required(document.getElementById('securityStatus')).textContent).toContain('security_clear');
   });
   it('streams account changes every two seconds while preserving unsaved settings', async () => {
     vi.useFakeTimers();

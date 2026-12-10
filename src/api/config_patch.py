@@ -65,6 +65,7 @@ SCHEMA_PROPERTIES: frozenset[str] = frozenset(
         "db_connections",
         "fallback_domain",
         "funny_strings",
+        "anti_sharing",
     ),
 )
 

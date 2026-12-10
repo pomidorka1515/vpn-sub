@@ -73,7 +73,15 @@ export function createDevices(options: {
     throw new Error(sharedMessage('missing_element', { id: 'deviceCreate' }));
   const create: HTMLButtonElement = createElement;
   let list: { limit: number; devices: Device[] } | null = null;
-  let security: { banned: boolean; expires: number | null; pending: boolean } | null = null;
+  let security: {
+    banned: boolean;
+    expires: number | null;
+    pending: boolean;
+    reason: string | null;
+    device: string | null;
+    sourceChecked: number | null;
+  } | null = null;
+  let detection = 'unknown';
   let checkedAt: number | null = null;
   let selected: string | null = null;
   let link = '';
@@ -117,6 +125,24 @@ export function createDevices(options: {
             : ' ' + t('device_unknown'))
         : t('security_clear');
     if (security?.pending) status.textContent += ' ' + t('security_pending');
+    if (security?.banned) {
+      const label = list?.devices.find((device) => device.id === security?.device)?.label ?? t('device_unknown');
+      status.textContent +=
+        ' · ' +
+        t('security_reason') +
+        ': ' +
+        (security.reason === 'heuristic_sharing'
+          ? t('security_reason_heuristic')
+          : (security.reason ?? t('device_unknown')));
+      status.textContent += ' · ' + t('security_slot') + ': ' + label;
+    }
+    status.textContent += ' · ' + t('security_detection_' + detection);
+    if (security?.sourceChecked)
+      status.textContent +=
+        ' · ' +
+        t('security_source_checked') +
+        ': ' +
+        new Date(security.sourceChecked * 1000).toLocaleString(options.language());
     if (security && checkedAt !== null)
       status.textContent += ' · ' + t('device_checked') + ': ' + new Date(checkedAt).toLocaleString(options.language());
     const container = element('deviceList');
@@ -193,6 +219,7 @@ export function createDevices(options: {
     hide();
     list = null;
     security = null;
+    detection = 'unknown';
     checkedAt = null;
     element('deviceCount').textContent = t('device_loading');
     element('deviceList').textContent = '';
@@ -213,8 +240,21 @@ export function createDevices(options: {
       typeof s['reconciliation_pending'] === 'boolean' &&
       (s['ban_expires_at'] === null || validTimestamp(s['ban_expires_at']))
     ) {
-      security = { banned: s['banned'], expires: s['ban_expires_at'], pending: s['reconciliation_pending'] };
+      security = {
+        banned: s['banned'],
+        expires: s['ban_expires_at'],
+        pending: s['reconciliation_pending'],
+        reason: typeof s['reason'] === 'string' ? s['reason'] : null,
+        device: typeof s['offending_device_id'] === 'string' ? s['offending_device_id'] : null,
+        sourceChecked: validTimestamp(s['detection_checked_at']) ? s['detection_checked_at'] : null,
+      };
+      if (
+        typeof s['detection_status'] === 'string' &&
+        ['heuristic', 'degraded', 'disabled', 'unknown'].includes(s['detection_status'])
+      )
+        detection = s['detection_status'];
     }
+    if (s && isRecord(s) && s['conflict_pending'] === true && detection === 'heuristic') detection = 'conflict';
     render();
   }
 

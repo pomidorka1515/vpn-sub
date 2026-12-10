@@ -24,6 +24,7 @@ class RequestKwargs(TypedDict, total=False):
     json: JsonValue
     data: Mapping[str, str] | bytes | str
     timeout: float
+    max_response_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +140,16 @@ class AiohttpPanelTransport:
             timeout=deadline,
             allow_redirects=False,
         ) as response:
+            maximum = kwargs.get("max_response_bytes")
+            if maximum is not None:
+                if maximum < 1:
+                    raise ValueError("max_response_bytes must be positive") from None
+                content = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(content) + len(chunk) > maximum:
+                        raise aiohttp.ClientPayloadError("Panel response exceeds limit") from None
+                    content.extend(chunk)
+                return PanelResponse(response.status, bytes(content), response.headers)
             return PanelResponse(response.status, await response.read(), response.headers)
 
     async def close(self) -> None:

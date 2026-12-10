@@ -36,6 +36,7 @@ class BWatch(UsageJobs, QuotaJobs, SnapshotJobs, PanelJobs):
         ("Quota & Notifs", 120, (("periodic user check", "check"),)),
         ("Panels check", 300, (("panel health check", "panel_health_check"),)),
         ("Security audit", 300, (("security summary", "flush_security_summary"),)),
+        ("Security detection", 1, (("heuristic security poll", "security_poll"),)),
         ("Security retention", 3600, (("security event pruning", "prune_security_events"),)),
         (
             "Reconcile",
@@ -134,6 +135,12 @@ class BWatch(UsageJobs, QuotaJobs, SnapshotJobs, PanelJobs):
         except Exception:
             # An audit destination failure can contain arbitrary input.
             self.log.error("security summary audit failed; counts retained")  # ruff: ignore[error-instead-of-exception]
+
+    async def security_poll(self) -> None:
+        try:
+            await self.sub.security_svc.poll()
+        except Exception:
+            self.log.error("security poll failed; will retry")  # ruff: ignore[error-instead-of-exception]
 
     async def prune_security_events(self) -> None:
         self.sub.security_observations.prune()

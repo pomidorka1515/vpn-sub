@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
-if TYPE_CHECKING:
-    from .constants import JsonDict
+from .constants import JsonDict
 
 # Contracts from config.schema.json; lang.jsonc has no schema.
 
@@ -118,6 +117,7 @@ AppConfig = TypedDict(
     "AppConfig",
     {
         "uri": str,
+        "anti_sharing": NotRequired[JsonDict],
         "api_token": str,
         "provider_id": str,
         "subscription_token_limit": NotRequired[int],

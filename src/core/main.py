@@ -17,6 +17,7 @@ from .services.leaderboard import LeaderboardService
 from .services.panel import PanelService
 from .services.password import PasswordService
 from .services.refresh import RefreshService
+from .services.security import SecurityService
 from .services.security_audit import SecurityAudit
 from .services.security_observations import SecurityObservations
 from .services.telegram import TelegramService
@@ -80,6 +81,8 @@ class Subscription:
         self.panel_svc = PanelService(self.res)
         self.device_svc = DeviceService(self.res, audit_svc=self.audit_svc, panel_svc=self.panel_svc)
         self.device_svc.invalidate_tokens = self._invalidate_tokens
+        self.security_svc = SecurityService(self.res, self.device_svc, self.security_audit)
+        self.device_svc.detection_status = self.security_svc.status
         self.update_svc = UpdateService(self.res, panel_svc=self.panel_svc)
         self.password_svc = PasswordService(self.res)
         self.user_svc = CommonUserService(self.res)
@@ -141,6 +144,7 @@ class Subscription:
             await self.device_svc.recover_pending()
             await self.business_code_svc.recover_rollback_failures()
             await self.business_svc.recover_pending()
+            await self.security_svc.recover()
             self._started = True
 
     def _invalidate_tokens(self, tokens: set[str]) -> None:
@@ -161,3 +165,4 @@ class Subscription:
             await self.panel_svc.close()
         finally:
             self.security_observations.clear()
+            self.security_svc.clear()

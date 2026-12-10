@@ -62,6 +62,7 @@ class DeviceService(BaseService):
         self.panel_svc: PanelService = panel_svc
         self.intents: DeviceIntentStore = DeviceIntentStore(self.db)
         self.invalidate_tokens: Callable[[set[str]], None] = lambda _tokens: None
+        self.detection_status: Callable[[str], dict[str, JsonifyValue]] = lambda _username: {}
 
     @staticmethod
     def validate_label(label: str) -> None:
@@ -798,6 +799,7 @@ class DeviceService(BaseService):
             raise NotFoundError("User not found") from None
         return {
             "banned": row["active_ban_id"] is not None,
+            **self.detection_status(username),
             "ban_started_at": row["ban_started_at"],
             "ban_expires_at": row["ban_expires_at"],
             "strikes": row["strikes"],

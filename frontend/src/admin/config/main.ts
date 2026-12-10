@@ -60,13 +60,13 @@ export function createMainEditor(
         }
       }
       editor.draft['redis'] = redis;
-    } else if (key === 'json_template') {
-      const raw = readText('cfg-json_template');
-      editor.jsonInputs.set('json_template', raw);
+    } else if (key === 'json_template' || key === 'anti_sharing') {
+      const raw = readText('cfg-' + key);
+      editor.jsonInputs.set(key, raw);
       try {
-        editor.draft['json_template'] = parseConfigJson(raw);
+        editor.draft[key] = parseConfigJson(raw);
       } catch {
-        editor.draft['json_template'] = raw;
+        editor.draft[key] = raw;
       }
     }
     validateField(key);
@@ -198,9 +198,9 @@ export function createMainEditor(
           <button type="button" class="btn-tiny" data-support-platform="${platform}">${escapeHtml(t(enabled ? 'config_remove' : 'config_add'))}</button>`;
         })
         .join('');
-    } else if (key === 'json_template') {
-      const value = editor.jsonInputs.get('json_template') ?? jsonText(data['json_template']);
-      control = `<textarea id="cfg-json_template" class="config-json" spellcheck="false">${escapeHtml(value)}</textarea>`;
+    } else if (key === 'json_template' || key === 'anti_sharing') {
+      const value = editor.jsonInputs.get(key) ?? jsonText(data[key]);
+      control = `<textarea id="cfg-${key}" data-field="${key}" class="config-json" spellcheck="false">${escapeHtml(value)}</textarea>`;
     } else if (key === '$schema') {
       control = `<div class="config-locked">${escapeHtml(data['$schema'] ?? '')}</div>`;
     }
@@ -282,7 +282,7 @@ export function createMainEditor(
       });
     }
     const input = document.getElementById('cfg-' + key);
-    if (input && key !== 'json_template') {
+    if (input && key !== 'json_template' && key !== 'anti_sharing') {
       input.addEventListener('input', () => {
         commitMainField(key);
       });
@@ -301,17 +301,28 @@ export function createMainEditor(
         commitMainField(key);
       });
     });
-    const template = key === 'json_template' ? document.getElementById('cfg-json_template') : null;
+    const template = key === 'json_template' || key === 'anti_sharing' ? document.getElementById('cfg-' + key) : null;
     if (template) {
       template.addEventListener('input', () => {
-        commitMainField('json_template');
+        commitMainField(key);
       });
       enhanceJsonInputs(slot);
     }
   }
 
   function addOptional(key: string): void {
-    if (key === 'api_uri' || key === 'fallback_domain') draft()[key] = '';
+    editor.jsonInputs.delete(key);
+    if (key === 'anti_sharing')
+      draft()[key] = {
+        enabled: true,
+        poll_seconds: 15,
+        conflict_seconds: 300,
+        initial_ban_seconds: 3600,
+        multiplier: 2,
+        max_ban_seconds: 86400,
+        strike_reset_seconds: 2592000,
+      };
+    else if (key === 'api_uri' || key === 'fallback_domain') draft()[key] = '';
     else if (key === 'subscription_token_limit') draft()[key] = new ConfigNumber('60');
     else if (key === 'subscription_ip_limit') draft()[key] = new ConfigNumber('6000');
     else if (key === 'funny_strings') draft()[key] = [];
@@ -324,6 +335,7 @@ export function createMainEditor(
   }
 
   function removeOptional(key: string): void {
+    editor.jsonInputs.delete(key);
     Reflect.deleteProperty(draft(), key);
     paintBox(key);
     validateField(key);

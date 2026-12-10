@@ -16,6 +16,51 @@ afterEach(() => {
 const discordIssues = (discord: ConfigValue) => validateDraft({ discord }).filter((issue) => issue.path === 'discord');
 const discordToken = 'A'.repeat(26) + '.' + 'B'.repeat(6) + '.' + 'C'.repeat(38);
 
+describe('source-only anti-sharing policy', () => {
+  const issues = (policy: ConfigValue) =>
+    validateDraft({ anti_sharing: policy }).filter((i) => i.path === 'anti_sharing');
+  it('uses defaults when absent and accepts a validated live policy', () => {
+    expect(OPTIONAL_KEYS).toContain('anti_sharing');
+    expect(RESTART_KEYS).not.toContain('anti_sharing');
+    expect(issues({})).toEqual([]);
+    expect(issues({ enabled: false, multiplier: new ConfigNumber('3') })).toEqual([]);
+  });
+  it.each([
+    null,
+    [],
+    'invalid',
+    { enabled: 1 },
+    { poll_seconds: true },
+    { poll_seconds: 0 },
+    { poll_seconds: 60, conflict_seconds: 30 },
+    { initial_ban_seconds: 90000 },
+    { strike_reset_seconds: 60 },
+    { extra: true },
+  ])('rejects invalid policy %j', (policy) => {
+    expect(issues(policy)).not.toEqual([]);
+  });
+  it('adds defaults, keeps invalid JSON visible, edits and removes the policy', () => {
+    document.body.innerHTML = '<div id="config-pane-main"></div>';
+    editor.draft = {};
+    createMainEditor(vi.fn(), (key) => key).renderMain();
+    required(document.querySelector<HTMLButtonElement>('[data-optional-add="anti_sharing"]')).click();
+    const input = requiredInstance(document.getElementById('cfg-anti_sharing'), HTMLTextAreaElement);
+    expect(input.value).toContain('"poll_seconds": 15');
+    input.value = 'invalid';
+    input.dispatchEvent(new Event('input'));
+    expect(editor.draft['anti_sharing']).toBe('invalid');
+    input.value = '{"enabled":false}';
+    input.dispatchEvent(new Event('input'));
+    expect(editor.draft['anti_sharing']).toEqual({ enabled: false });
+    required(document.querySelector<HTMLButtonElement>('[data-optional-remove="anti_sharing"]')).click();
+    expect(Object.hasOwn(editor.draft, 'anti_sharing')).toBe(false);
+    required(document.querySelector<HTMLButtonElement>('[data-optional-add="anti_sharing"]')).click();
+    expect(requiredInstance(document.getElementById('cfg-anti_sharing'), HTMLTextAreaElement).value).toContain(
+      '"enabled": true',
+    );
+  });
+});
+
 describe('database read connections', () => {
   it('validates the optional integer range', () => {
     const issues = (value: ConfigValue) =>

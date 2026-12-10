@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, TypedDict
 
-from config import ProfileConfig
+from config import JsonValue, ProfileConfig
 from config.documents import (
     BotConfig,
     DiscordSection,
@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
     from requests import Session
 
-    from config import JsonValue
     from config.documents import (
         ProfileOutbound,
     )
@@ -111,6 +110,7 @@ AppOverrides = TypedDict(
     "AppOverrides",
     {
         "uri": str,
+        "anti_sharing": dict[str, JsonValue],
         "api_token": str,
         "provider_id": str,
         "subscription_token_limit": int,

@@ -229,6 +229,9 @@ class DeviceFlows:
         status = await svc.security_status(username)
         text = texts["device_list"].format(count=len(devices), limit=limit or texts["unlimited"])
         text += "\n" + texts["device_heuristic"]
+        detection = status.get("detection_status", "unknown")
+        if isinstance(detection, str) and detection in {"heuristic", "degraded", "disabled", "unknown"}:
+            text += "\n" + texts.get("device_detection_" + str(detection), texts["device_unknown"])
         if status["banned"]:
             text += "\n" + texts["device_banned"].format(
                 reason=status["reason"] or texts["device_unknown"],

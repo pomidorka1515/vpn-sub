@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 from errors import ValidationError
 
 from .panels import validate_panel_limit
+from .security import SecurityPolicy
 
 if TYPE_CHECKING:
     from .constants import JsonValue
@@ -62,6 +63,7 @@ def check_config_document(data: Mapping[str, JsonValue]) -> None:
         raise ValidationError("api_admin_ui_auth entries must not be empty") from None
 
     validate_panel_limit(data)
+    SecurityPolicy.parse(data.get("anti_sharing", {}))
 
     for key in ("subscription_token_limit", "subscription_ip_limit"):
         value = data.get(key)
