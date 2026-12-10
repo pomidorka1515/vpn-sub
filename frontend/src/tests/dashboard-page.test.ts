@@ -85,6 +85,23 @@ function setup() {
 }
 
 describe('dashboard page', () => {
+  it('places a concise device section immediately after usage', async () => {
+    const { loaded } = setup();
+    await loaded();
+    const cards = [...document.querySelectorAll('.dash-content > .card')];
+    expect(cards.map((card) => card.querySelector('.card-title')?.getAttribute('data-t'))).toEqual([
+      'usage',
+      'devices_title',
+      'bonus_code',
+      'settings',
+      'account',
+      'danger_zone',
+    ]);
+    expect(required(document.getElementById('deviceCount')).textContent).toBe('device_slots: 1 / 1');
+    expect(required(document.getElementById('securityStatus')).hidden).toBe(true);
+    expect(required(document.querySelector('.device-meta')).textContent).toBe('device_platform: Android');
+    expect(document.querySelector('.device-hint')).toBeNull();
+  });
   it('omits whitelist bonus details when the account hides whitelist presentation', async () => {
     vi.useFakeTimers();
     const { loaded, sendUpdate, request, input, click } = setup();
@@ -320,12 +337,11 @@ describe('dashboard page', () => {
     });
     click('btnRefresh');
     await vi.waitFor(() => {
-      expect(required(document.getElementById('securityStatus')).textContent).toBe(
-        'security_unknown · security_detection_unknown',
-      );
+      expect(required(document.getElementById('securityStatus')).textContent).toBe('security_unknown');
+      expect(required(document.getElementById('securityStatus')).hidden).toBe(false);
     });
   });
-  it('distinguishes degraded detection from the account ban state', async () => {
+  it('hides routine detection diagnostics but shows a potential conflict', async () => {
     const { request, click, loaded } = setup();
     await loaded();
     request.mockImplementation((url) => {
@@ -340,9 +356,30 @@ describe('dashboard page', () => {
     });
     click('btnRefresh');
     await vi.waitFor(() => {
-      expect(required(document.getElementById('securityStatus')).textContent).toContain('security_detection_degraded');
+      expect(document.querySelector('.device-item')).not.toBeNull();
+      expect(required(document.getElementById('securityStatus')).hidden).toBe(true);
     });
-    expect(required(document.getElementById('securityStatus')).textContent).toContain('security_clear');
+    request.mockImplementation((url) => {
+      const path = url instanceof Request ? url.url : url.toString();
+      if (path.endsWith('/stats')) return Promise.resolve(ok(stats));
+      if (path.endsWith('/devices')) return Promise.resolve(ok(deviceList));
+      if (path.endsWith('/security'))
+        return Promise.resolve(
+          ok({
+            banned: false,
+            ban_expires_at: null,
+            reconciliation_pending: false,
+            detection_status: 'heuristic',
+            conflict_pending: true,
+          }),
+        );
+      return Promise.resolve(Response.json({ success: false }, { status: 503 }));
+    });
+    click('btnRefresh');
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('securityStatus')).textContent).toBe('security_detection_conflict');
+      expect(required(document.getElementById('securityStatus')).hidden).toBe(false);
+    });
   });
   it('streams account changes every two seconds while preserving unsaved settings', async () => {
     vi.useFakeTimers();

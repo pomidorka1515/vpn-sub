@@ -79,10 +79,8 @@ export function createDevices(options: {
     pending: boolean;
     reason: string | null;
     device: string | null;
-    sourceChecked: number | null;
   } | null = null;
   let detection = 'unknown';
-  let checkedAt: number | null = null;
   let selected: string | null = null;
   let link = '';
   let generation = 0;
@@ -123,8 +121,8 @@ export function createDevices(options: {
           (security.expires
             ? ' ' + new Date(security.expires * 1000).toLocaleString(options.language())
             : ' ' + t('device_unknown'))
-        : t('security_clear');
-    if (security?.pending) status.textContent += ' ' + t('security_pending');
+        : '';
+    if (security?.pending) status.textContent += (status.textContent ? ' ' : '') + t('security_pending');
     if (security?.banned) {
       const label = list?.devices.find((device) => device.id === security?.device)?.label ?? t('device_unknown');
       status.textContent +=
@@ -136,15 +134,9 @@ export function createDevices(options: {
           : (security.reason ?? t('device_unknown')));
       status.textContent += ' · ' + t('security_slot') + ': ' + label;
     }
-    status.textContent += ' · ' + t('security_detection_' + detection);
-    if (security?.sourceChecked)
-      status.textContent +=
-        ' · ' +
-        t('security_source_checked') +
-        ': ' +
-        new Date(security.sourceChecked * 1000).toLocaleString(options.language());
-    if (security && checkedAt !== null)
-      status.textContent += ' · ' + t('device_checked') + ': ' + new Date(checkedAt).toLocaleString(options.language());
+    if (detection === 'conflict')
+      status.textContent += (status.textContent ? ' · ' : '') + t('security_detection_conflict');
+    status.hidden = !status.textContent;
     const container = element('deviceList');
     container.replaceChildren();
     create.disabled = busy || !list || (list.limit !== 0 && list.devices.length >= list.limit);
@@ -155,10 +147,7 @@ export function createDevices(options: {
       ': ' +
       String(list.devices.length) +
       ' / ' +
-      (list.limit ? String(list.limit) : t('device_unlimited')) +
-      (checkedAt === null
-        ? ''
-        : ' · ' + t('device_checked') + ': ' + new Date(checkedAt).toLocaleString(options.language()));
+      (list.limit ? String(list.limit) : t('device_unlimited'));
     if (!list.devices.length) container.textContent = t('device_empty');
     for (const device of list.devices) {
       const card = doc.createElement('section');
@@ -168,25 +157,19 @@ export function createDevices(options: {
       card.append(title);
       const meta = doc.createElement('p');
       meta.className = 'device-meta';
-      meta.textContent =
-        t('device_client') +
-        ': ' +
-        (device.client || t('device_unknown')) +
-        ' · ' +
-        t('device_platform') +
-        ': ' +
-        (device.platform || t('device_unknown')) +
-        ' · ' +
-        t('device_last_fetch') +
-        ': ' +
-        (device.last_fetch_at === null
-          ? t('device_unknown')
-          : new Date(device.last_fetch_at * 1000).toLocaleString(options.language())) +
-        ' · ' +
-        t('device_state') +
-        ': ' +
-        (device.state === 'active' ? t('device_active') : t('device_unavailable'));
-      card.append(meta);
+      const details: string[] = [];
+      if (device.client) details.push(t('device_client') + ': ' + device.client);
+      if (device.platform) details.push(t('device_platform') + ': ' + device.platform);
+      if (device.last_fetch_at !== null)
+        details.push(
+          t('device_last_fetch') + ': ' + new Date(device.last_fetch_at * 1000).toLocaleString(options.language()),
+        );
+      if (device.state !== 'active') details.push(t('device_unavailable'));
+      if (details.length) {
+        meta.textContent = details.join(' · ');
+        if (device.client || device.platform) meta.title = t('device_metadata_hint');
+        card.append(meta);
+      }
       const actions = doc.createElement('div');
       actions.className = 'device-actions';
       for (const action of ['reveal', 'rename', 'reset', 'delete'] as const) {
@@ -220,7 +203,6 @@ export function createDevices(options: {
     list = null;
     security = null;
     detection = 'unknown';
-    checkedAt = null;
     element('deviceCount').textContent = t('device_loading');
     element('deviceList').textContent = '';
     render();
@@ -229,7 +211,6 @@ export function createDevices(options: {
       api('GET', '/security', undefined, { cache: 'no-store' }),
     ]);
     if (options.disposed() || gen !== generation) return;
-    checkedAt = Date.now();
     list = devices?.success ? parseDevices(devices.obj) : null;
     if (!list) element('deviceCount').textContent = devices?.msg || t('device_load_failed');
     const s = status?.obj;
@@ -246,7 +227,6 @@ export function createDevices(options: {
         pending: s['reconciliation_pending'],
         reason: typeof s['reason'] === 'string' ? s['reason'] : null,
         device: typeof s['offending_device_id'] === 'string' ? s['offending_device_id'] : null,
-        sourceChecked: validTimestamp(s['detection_checked_at']) ? s['detection_checked_at'] : null,
       };
       if (
         typeof s['detection_status'] === 'string' &&

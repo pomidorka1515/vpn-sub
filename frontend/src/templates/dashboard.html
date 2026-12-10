@@ -33,35 +33,6 @@
   </div>
 
   <div class="card">
-    <div class="card-title" data-t="devices_title"></div>
-    <p id="securityStatus" role="status"></p>
-    <p id="deviceCount" role="status"></p>
-    <p class="device-hint" data-t="device_explanation"></p>
-    <p class="device-hint" data-t="device_rules"></p>
-    <div id="deviceList" aria-live="polite"></div>
-    <button class="btn-copy" id="deviceCreate" data-t="device_add" disabled></button>
-    <p id="deviceLinkLabel"></p>
-    <div class="sub-link-wrap" id="deviceLinkWrap" hidden>
-      <div class="sub-link-box" id="subLink">—</div>
-      <button class="btn-copy" id="btnCopy" data-t="copy"></button>
-      <button class="btn-copy" id="btnQr" data-t="qr"></button>
-      <button class="btn-copy" id="deviceHide" data-t="device_hide"></button>
-    </div>
-    <div class="qr-section" id="qrSection" style="display: none;">
-      <div style="display:flex; flex-direction:column; align-items:center; gap:12px; width:100%">
-        <div class="lang-toggle">
-          <button class="lang-btn active" id="qrBtnLink" data-t="qr_link"></button>
-          <button class="lang-btn" id="qrBtnHapp" data-t="qr_happ"></button>
-        </div>
-        <div class="qr-container">
-          <canvas id="qrCanvas" width="200" height="200"></canvas>
-          <button class="btn-close" id="qrClose" data-t-aria="close">×</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
     <div class="card-title" data-t="usage"></div>
     <div class="stats-grid">
       <div class="stat-item">
@@ -95,6 +66,33 @@
     </div>
     <div class="history-link">
       <button id="btnHistory" class="btn btn-history" data-t="extra_bw"></button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title" data-t="devices_title"></div>
+    <p id="securityStatus" role="status" hidden></p>
+    <p id="deviceCount" role="status"></p>
+    <div id="deviceList" aria-live="polite"></div>
+    <button class="btn-copy" id="deviceCreate" data-t="device_add" disabled></button>
+    <p id="deviceLinkLabel"></p>
+    <div class="sub-link-wrap" id="deviceLinkWrap" hidden>
+      <div class="sub-link-box" id="subLink">—</div>
+      <button class="btn-copy" id="btnCopy" data-t="copy"></button>
+      <button class="btn-copy" id="btnQr" data-t="qr"></button>
+      <button class="btn-copy" id="deviceHide" data-t="device_hide"></button>
+    </div>
+    <div class="qr-section" id="qrSection" style="display: none;">
+      <div style="display:flex; flex-direction:column; align-items:center; gap:12px; width:100%">
+        <div class="lang-toggle">
+          <button class="lang-btn active" id="qrBtnLink" data-t="qr_link"></button>
+          <button class="lang-btn" id="qrBtnHapp" data-t="qr_happ"></button>
+        </div>
+        <div class="qr-container">
+          <canvas id="qrCanvas" width="200" height="200"></canvas>
+          <button class="btn-close" id="qrClose" data-t-aria="close">×</button>
+        </div>
+      </div>
     </div>
   </div>
 

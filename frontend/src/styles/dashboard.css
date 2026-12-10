@@ -59,7 +59,6 @@
   overflow-wrap: anywhere;
 }
 .device-meta,
-.device-hint,
 #deviceCount,
 #securityStatus {
   color: var(--text2);

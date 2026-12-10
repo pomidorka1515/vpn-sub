@@ -765,9 +765,8 @@
                 // sections
                 "subscription": "Subscription",
                 "devices_title": "Devices",
-                "device_explanation": "Each slot is a credential, not a verified physical device. Client and platform are unverified subscription-fetch metadata, not proxy activity.",
-                "device_rules": "At least one device must remain. Ask an administrator to increase your limit if needed. Revealed links and QR codes are hidden after one minute.",
-                "device_limit_reached": "Device limit reached. Contact an administrator to increase it.",
+                "device_metadata_hint": "Client details come from subscription requests and may be inaccurate.",
+                "device_limit_reached": "Device limit reached.",
                 "device_final_slot": "At least one device must remain.",
                 "device_slots": "Slots",
                 "device_unlimited": "Unlimited",
@@ -894,9 +893,8 @@
                 // sections
                 "subscription": "Подписка",
                 "devices_title": "Устройства",
-                "device_explanation": "Слот — это учётные данные, а не проверенное физическое устройство. Клиент и платформа определяются при загрузке подписки и могут быть подделаны; это не активность прокси.",
-                "device_rules": "Должно оставаться хотя бы одно устройство. При необходимости попросите администратора увеличить лимит. Открытые ссылки и QR-коды скрываются через минуту.",
-                "device_limit_reached": "Достигнут лимит устройств. Попросите администратора увеличить его.",
+                "device_metadata_hint": "Данные клиента определяются при загрузке подписки и могут быть неточными.",
+                "device_limit_reached": "Достигнут лимит устройств.",
                 "device_final_slot": "Должно оставаться хотя бы одно устройство.",
                 "device_slots": "Слоты",
                 "device_unlimited": "Без ограничений",
