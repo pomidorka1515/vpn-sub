@@ -82,6 +82,7 @@ async def test_health_reports_db_and_process_status(
         "delete": [],
         "reset": [],
         "sync": [],
+        "devices": [],
     }
 
 

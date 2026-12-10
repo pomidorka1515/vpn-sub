@@ -508,11 +508,20 @@ async def test_supported_schema_snapshot_can_be_restored(
     tmp_path: Path, hardlinks: None, version: int
 ) -> None:
     source = tmp_path / "source ?#% ü.sqlite3"
-    database = Database(path=source, start_backup=False)
-    await database.start()
-    await database.set_metadata("saved", "value")
-    await database.close()
+    if version == SchemaMixin.SCHEMA_VERSION:
+        database = Database(path=source, start_backup=False)
+        await database.start()
+        await database.set_metadata("saved", "value")
+        await database.close()
     with sqlite3.connect(source) as connection:
+        if version < 11:
+            connection.execute(
+                "CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)"
+            )
+            connection.execute("INSERT INTO schema_version VALUES (1, 10)")
+            for statement in SCHEMA_STATEMENTS:
+                connection.execute(statement)
+            connection.execute("INSERT INTO app_metadata VALUES ('saved', 'value')")
         if version < 10:
             drop_usage_cache_schema(connection)
         if version < 9:
@@ -524,7 +533,7 @@ async def test_supported_schema_snapshot_can_be_restored(
         if version < 7:
             connection.execute("ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts")
         if version < 6:
-            connection.execute("DROP INDEX idx_users_usage_sweep")
+            connection.execute("DROP INDEX IF EXISTS idx_users_usage_sweep")
             connection.execute("ALTER TABLE users DROP COLUMN admin_disabled")
             connection.execute("ALTER TABLE users DROP COLUMN admin_disabled_wl")
         if version < 5:

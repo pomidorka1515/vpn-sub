@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from errors import PanelRejectedError
+from errors import PanelUnavailableError
 from tests.support.panels import FakePanel, make_inbound
 from tests.support.subscriptions import make_subscription
 
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.asyncio
-async def test_startup_recovers_registration_rollback_marker(
+async def test_startup_recovers_registration_rollback_intent(
     database: Database,
     subscription: Subscription,
 ) -> None:
@@ -30,16 +30,19 @@ async def test_startup_recovers_registration_rollback_marker(
             displayname="Alice",
             ext_username="alice-login",
             ext_password_hash="hash",
+            device_targets=await subscription.device_svc.targets(),
         )
     )
-    assert (await subscription.business_code_svc.get_pending_recovery())["registration"] == [
-        "alice",
-    ]
-    (await database.set_metadata("registration_rollback_failed:alice", "123"))
-    (await subscription.business_code_svc.recover_rollback_failures())
-    assert (await database.get_metadata("registration_rollback_failed:alice")) is None
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].kind == "account_create"
+    await subscription.device_svc.intents.phase(operations[0], "rollback")
+    await subscription.start()
     assert not (await database.user_exists("alice"))
-    assert (await subscription.business_code_svc.get_pending_recovery())["registration"] == []
+    assert not await subscription.device_svc.intents.operations("alice")
+    code = await database.get_code("invite")
+    assert code is not None
+    assert code["uses"] == 1
 
 
 @pytest.mark.asyncio
@@ -68,7 +71,7 @@ async def test_registration_partial_panel_writes_are_removed_before_refund(
     )
     subscription = await make_subscription(database, panels=[accepted, rejected])
     (await database.add_code("invite", "register"))
-    with pytest.raises(PanelRejectedError):
+    with pytest.raises(PanelUnavailableError):
         (
             await subscription.business_code_svc.register_with_code(
                 code="invite",
@@ -94,7 +97,7 @@ async def test_admin_creation_partial_panel_writes_are_removed(database: Databas
         post_payload={"success": False, "msg": "rejected", "obj": None},
     )
     subscription = await make_subscription(database, panels=[accepted, rejected])
-    with pytest.raises(PanelRejectedError):
+    with pytest.raises(PanelUnavailableError):
         (await subscription.business_svc.add_new_user("alice", "Alice"))
     assert accepted.clients == []
     assert not (await database.user_exists("alice"))

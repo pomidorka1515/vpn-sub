@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+__all__: list[str] = []
+
 
 @pytest_asyncio.fixture
 async def async_db(tmp_path: Path) -> AsyncIterator[Database]:
@@ -64,8 +66,10 @@ async def test_shared_login_logout_credentials_and_reset(
         await sub.account_svc.logout("alice")
         assert await sub.user_svc.auth_token_to_user(token) is None
         token = await sub.account_svc.login("alice", "newsecret")
-        await sub.business_svc.reset_user("alice")
-        assert await sub.user_svc.auth_token_to_user(token) is None
+        _, devices = await sub.device_svc.list_devices("alice")
+        assert len(devices) == 1
+        await sub.device_svc.reset_device("alice", devices[0]["id"])
+        assert await sub.user_svc.auth_token_to_user(token) == "alice"
     finally:
         await close_subscription(sub)
 
@@ -93,7 +97,9 @@ async def test_login_coordinates_verification_and_session_issuance(
         if mutation == "password":
             await sub.business_svc.update_params("alice", ext_password="newsecret")
         else:
-            await sub.business_svc.reset_user("alice")
+            _, devices = await sub.device_svc.list_devices("alice")
+            assert len(devices) == 1
+            await sub.device_svc.reset_device("alice", devices[0]["id"])
         changed.set()
 
     try:
@@ -116,10 +122,8 @@ async def test_login_coordinates_verification_and_session_issuance(
         assert changed.is_set()
         token = login.result()
         assert len(token) == 100
-        if mutation == "reset":
-            assert await sub.user_svc.auth_token_to_user(token) is None
-        else:
-            assert await sub.user_svc.auth_token_to_user(token) == "alice"
+        assert await sub.user_svc.auth_token_to_user(token) == "alice"
+        if mutation == "password":
             assert await validate("alice-login", "secret") is None
     finally:
         release.set()

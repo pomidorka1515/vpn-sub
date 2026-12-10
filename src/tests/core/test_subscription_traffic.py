@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from session.client import XUiSession
     from session.transport import PanelResponse
 
+__all__: list[str] = []
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -88,7 +90,10 @@ async def test_traffic_consumers_share_refresh_and_expiry(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await create_alice(database)
-    panel = FakePanel(clients=[make_panel_client("alice", [1], up=3, down=4)])
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    email = devices[0]["panel_email"]
+    panel = FakePanel(clients=[make_panel_client(email, [1], up=3, down=4)])
     sub = await make_subscription(database, panels=[panel])
     clock = 100.0
     monkeypatch.setattr("core.services.panel.monotonic", lambda: clock)
@@ -96,27 +101,30 @@ async def test_traffic_consumers_share_refresh_and_expiry(
 
     sub.update_svc.add_viewer("alice")
     rows, accounting, update = await asyncio.gather(
-        sub.panel_svc.subscription_traffic(client, "alice"),
+        sub.panel_svc.subscription_traffic(client, email),
         sub.bandwidth_svc.panel_traffic(work="background"),
         sub.update_svc.snapshot("alice"),
     )
     assert rows is not None
     assert rows[4:] == (3, 4)
-    assert accounting[client.name]["alice"] == BandwidthInfo(3, 4, 7)
+    assert accounting[client.name][email] == BandwidthInfo(3, 4, 7)
     assert update.totals["alice"] == [3, 4, 0, 0]
     assert panel.gets.count("panel/api/clients/list") == 1
 
-    panel.clients = [make_panel_client("alice", [1], up=8, down=9)]
+    panel.clients = [make_panel_client(email, [1], up=8, down=9)]
     clock += 14
-    assert (await sub.bandwidth_svc.panel_traffic())[client.name]["alice"].upload == 3
+    assert (await sub.bandwidth_svc.panel_traffic())[client.name][email].upload == 3
     clock += 1
-    assert (await sub.bandwidth_svc.panel_traffic())[client.name]["alice"].upload == 8
+    assert (await sub.bandwidth_svc.panel_traffic())[client.name][email].upload == 8
     assert panel.gets.count("panel/api/clients/list") == 2
 
 
 async def test_subscription_bandwidth_filters_both_identities(database: Database) -> None:
     await create_alice(database)
-    good = make_panel_client("alice", [1], up=5, down=6)
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    device = devices[0]
+    good = make_panel_client(device["panel_email"], [1], up=5, down=6)
     assert good.traffic is not None
     panels = [
         FakePanel(name="good", clients=[good]),
@@ -129,10 +137,11 @@ async def test_subscription_bandwidth_filters_both_identities(database: Database
         ),
     ]
     sub = await make_subscription(database, panels=panels)
-    user = await database.get_user("alice")
-    assert user is not None
     results = await asyncio.gather(
-        *(sub.bandwidth_svc.subscription_bandwidth("alice", user["uuid"]) for _ in range(64))
+        *(
+            sub.bandwidth_svc.subscription_bandwidth(device["panel_email"], device["uuid"])
+            for _ in range(64)
+        )
     )
     assert results == [BandwidthInfo(5, 6, 11)] * 64
     assert all(panel.gets == ["panel/api/clients/list"] for panel in panels)
@@ -140,34 +149,36 @@ async def test_subscription_bandwidth_filters_both_identities(database: Database
 
 async def test_blank_bulk_traffic_uuid_uses_enclosing_client(database: Database) -> None:
     await create_alice(database)
-    client = make_panel_client("alice", [1], up=5, down=6)
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    device = devices[0]
+    email = device["panel_email"]
+    client = make_panel_client(email, [1], up=5, down=6)
     assert client.traffic is not None
     without_uuid = replace(client, traffic=replace(client.traffic, uuid=""))
     panel = FakePanel(clients=[without_uuid])
     sub = await make_subscription(database, panels=[panel])
-    user = await database.get_user("alice")
-    assert user is not None
-
-    row = await sub.panel_svc.subscription_traffic(sub.panels[0], "alice")
-    assert row == ("alice", user["uuid"], "alice", user["uuid"], 5, 6)
-    assert await sub.bandwidth_svc.subscription_bandwidth("alice", user["uuid"]) == BandwidthInfo(
+    row = await sub.panel_svc.subscription_traffic(sub.panels[0], email)
+    assert row == (email, device["uuid"], email, device["uuid"], 5, 6)
+    assert await sub.bandwidth_svc.subscription_bandwidth(email, device["uuid"]) == BandwidthInfo(
         5, 6, 11
     )
 
 
 async def test_list_clients_republishes_blank_uuid_traffic(database: Database) -> None:
     await create_alice(database)
-    client = make_panel_client("alice", [1], up=5, down=6)
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    device = devices[0]
+    email = device["panel_email"]
+    client = make_panel_client(email, [1], up=5, down=6)
     assert client.traffic is not None
     without_uuid = replace(client, traffic=replace(client.traffic, uuid=""))
     panel = FakePanel(clients=[without_uuid])
     sub = await make_subscription(database, panels=[panel])
-    user = await database.get_user("alice")
-    assert user is not None
-
     await sub.panel_svc.list_clients(sub.panels[0])
-    row = await sub.panel_svc.subscription_traffic(sub.panels[0], "alice")
-    assert row == ("alice", user["uuid"], "alice", user["uuid"], 5, 6)
+    row = await sub.panel_svc.subscription_traffic(sub.panels[0], email)
+    assert row == (email, device["uuid"], email, device["uuid"], 5, 6)
 
 
 async def test_failed_sample_retries_after_cooldown(

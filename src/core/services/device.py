@@ -649,17 +649,30 @@ class DeviceService(BaseService):
         if not self.panels:
             return
         async with self.db.connection() as conn:
-            names = [
-                str(row[0])
-                for row in await conn.rows(
-                    "SELECT DISTINCT u.username FROM users u JOIN device_operations o USING(account_id) ORDER BY u.username"
-                )
-            ]
-        for username in names:
-            try:
+            rows = await conn.rows(
+                "SELECT u.username, o.id FROM users u JOIN device_operations o USING(account_id) ORDER BY u.username, o.id"
+            )
+        pending: dict[str, set[str]] = {}
+        for row in rows:
+            pending.setdefault(str(row[0]), set()).add(str(row[1]))
+        for username, expected in pending.items():
+            async def recover_snapshot(
+                username: str = username, expected: set[str] = expected
+            ) -> None:
+                # The account may have finished or replaced this operation while
+                # startup waited for ownership. Never restrict or roll back a
+                # newer live mutation based on an obsolete snapshot.
+                current = {operation.id for operation in await self.intents.operations(username)}
+                if current != expected:
+                    return
                 await self.db.set_metadata(f"user_sync_pending:{username}", "enabled")
                 await self.restrict_user(username)
                 await self.recover_user(username)
+
+            try:
+                await self.res.coordinator.run(
+                    [username], recover_snapshot, name="core:recover-device-snapshot"
+                )
             except Exception:
                 # Do not log exceptions or durable payloads: upstream failures
                 # may echo a credential. The intent remains operator-visible.

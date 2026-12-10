@@ -12,6 +12,8 @@ from tests.support.subscriptions import make_subscription
 if TYPE_CHECKING:
     from db import Database
 
+__all__: list[str] = []
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -28,13 +30,17 @@ async def test_custom_token_validation_before_mutation(database: Database, token
 
     created = await subscription.business_svc.add_new_user("alice", "Alice")
     with patch.object(subscription.business_svc, "_drop_cache") as drop_cache:
-        with pytest.raises(ValidationError, match="Subscription token"):
+        with pytest.raises(ValidationError, match="explicit device reset"):
             await subscription.business_svc.update_params(
                 "alice", displayname="Changed", token=token
             )
         drop_cache.assert_not_called()
     user = await subscription.user_svc.user("alice")
-    assert user["token"] == created.token
+    _, devices = await subscription.device_svc.list_devices("alice")
+    assert len(devices) == 1
+    assert parse_qs(urlsplit(await subscription.device_svc.get_link("alice", devices[0]["id"])).query) == {
+        "token": [created.token]
+    }
     assert user["displayname"] == "Alice"
     assert await subscription.user_svc.usertotoken(created.token) == "alice"
     assert await subscription.user_svc.usertotoken(token) is None
@@ -46,15 +52,15 @@ async def test_custom_tokens_round_trip_subscription_links(database: Database, t
     subscription = await make_subscription(database)
     created = await subscription.business_svc.add_new_user("alice", "Alice", token=token)
     assert created.token == token
-    for current_token in (token, token + "updated"):
-        if current_token != token:
-            await subscription.business_svc.update_params("alice", token=current_token)
-            assert await subscription.user_svc.usertotoken(token) is None
-        info = await subscription.business_svc.get_info("alice")
-        link = urlsplit(info.link)
-        assert not link.fragment
-        assert parse_qs(link.query) == {"token": [current_token]}
-        assert await subscription.user_svc.usertotoken(parse_qs(link.query)["token"][0]) == "alice"
+    _, devices = await subscription.device_svc.list_devices("alice")
+    assert len(devices) == 1
+    link = urlsplit(await subscription.device_svc.get_link("alice", devices[0]["id"]))
+    assert not link.fragment
+    assert parse_qs(link.query) == {"token": [token]}
+    assert await subscription.user_svc.usertotoken(token) == "alice"
+    with pytest.raises(ValidationError, match="explicit device reset"):
+        await subscription.business_svc.update_params("alice", token=token + "updated")
+    assert await subscription.user_svc.usertotoken(token) == "alice"
 
 
 @pytest.mark.asyncio
@@ -107,7 +113,7 @@ async def test_creation_without_external_credentials(database: Database) -> None
 
 
 @pytest.mark.asyncio
-async def test_get_info_link_uses_configured_uri(database: Database) -> None:
+async def test_device_link_uses_configured_uri(database: Database) -> None:
     subscription = await make_subscription(database, uri="custom")
     created = await subscription.business_svc.add_new_user(
         "alice",
@@ -117,8 +123,11 @@ async def test_get_info_link_uses_configured_uri(database: Database) -> None:
         limit=10,
         wl_limit=5,
     )
-    info = await subscription.business_svc.get_info("alice")
-    assert info.link == f"https://example.test/custom?token={created.token}"
+    _, devices = await subscription.device_svc.list_devices("alice")
+    assert len(devices) == 1
+    assert await subscription.device_svc.get_link("alice", devices[0]["id"]) == (
+        f"https://example.test/custom?token={created.token}"
+    )
 
 
 @pytest.mark.asyncio
@@ -128,7 +137,7 @@ async def test_user_workflow_without_live_panels(database: Database) -> None:
         fingerprints=["chrome", "firefox"],
     )
     with pytest.raises(NotFoundError):
-        (await subscription.business_svc.get_info("missing"))
+        (await subscription.business_svc.get_account_info("missing"))
     created = await subscription.business_svc.add_new_user(
         "alice",
         "Alice",
@@ -174,9 +183,13 @@ async def test_user_workflow_without_live_panels(database: Database) -> None:
             fingerprint="firefox",
         )
     )
-    info = await subscription.business_svc.get_info("alice")
+    info = await subscription.business_svc.get_account_info("alice")
     assert (info.displayname, info.fingerprint) == ("Alice 2", "firefox")
-    assert info.link == f"https://example.test/sub?token={created.token}"
+    _, devices = await subscription.device_svc.list_devices("alice")
+    assert len(devices) == 1
+    assert await subscription.device_svc.get_link("alice", devices[0]["id"]) == (
+        f"https://example.test/sub?token={created.token}"
+    )
     (await subscription.business_svc.delete_user("alice"))
     assert not (await subscription.user_svc.isuser("alice"))
 

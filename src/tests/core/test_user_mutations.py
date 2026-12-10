@@ -7,15 +7,24 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from errors import ConflictError, DatabaseError, DuplicateError, PanelRejectedError, ValidationError
+from errors import (
+    ConflictError,
+    DuplicateError,
+    PanelUnavailableError,
+    ValidationError,
+)
 from tests.support.panels import FakePanel, make_inbound, make_panel_client
 from tests.support.subscriptions import make_subscription
 from tests.support.users import USER_UUID, create_alice
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from config import JsonValue
     from core import Subscription
     from db import Database
+    from db.state import UsageDevice
+    from session.client import XUiSession
 
 NEW_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
@@ -49,6 +58,12 @@ def _post_bodies(panel: FakePanel, fragment: str) -> list[dict[str, object]]:
     ]
 
 
+async def _device(database: Database, username: str = "alice") -> UsageDevice:
+    devices = [device for device in await database.list_usage_devices() if device["username"] == username]
+    assert len(devices) == 1
+    return devices[0]
+
+
 @pytest.mark.asyncio
 async def test_add_users_creates_client_once_per_panel(database: Database) -> None:
     panel = FakePanel(
@@ -57,13 +72,14 @@ async def test_add_users_creates_client_once_per_panel(database: Database) -> No
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
 
     (await subscription.business_svc.add_users("alice"))
 
     adds = _post_bodies(panel, "clients/add")
     assert len(adds) == 1
     client = cast(dict[str, object], adds[0]["client"])
-    assert client["email"] == "alice"
+    assert client["email"] == device["panel_email"]
     assert client["id"] == USER_UUID
     assert client["flow"] == "xtls-rprx-vision"
     assert (client["limitIp"], client["totalGB"], client["expiryTime"]) == (0, 0, 0)
@@ -77,10 +93,11 @@ async def test_add_users_attaches_missing_inbounds(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1), make_inbound(2)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.add_users("alice"))
 
@@ -91,29 +108,30 @@ async def test_add_users_attaches_missing_inbounds(database: Database) -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_users_is_noop_when_fully_attached(database: Database) -> None:
+async def test_add_users_verifies_fully_attached_device(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.add_users("alice"))
 
-    assert panel.posts == []
+    assert len(panel.clients) == 1
+    assert panel.clients[0].uuid == device["uuid"]
+    assert panel.clients[0].inboundIds == [1]
+    assert _post_bodies(panel, "clients/add") == []
+    assert _post_bodies(panel, "/attach") == []
 
 
 @pytest.mark.asyncio
-async def test_add_users_uses_one_client_list_not_per_user_gets(database: Database) -> None:
+async def test_add_users_verifies_each_device_with_live_reads(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[
-            make_panel_client("alice", [1]),
-            make_panel_client("bob", [1], uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
-        ],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
@@ -126,35 +144,41 @@ async def test_add_users_uses_one_client_list_not_per_user_gets(database: Databa
             displayname="Bob",
         )
     )
+    for name in ("alice", "bob"):
+        device = await _device(database, name)
+        panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.add_users("alice"))
     (await subscription.business_svc.add_users("bob"))
 
-    assert panel.gets.count("panel/api/clients/list") == 1
-    assert not any("clients/get/" in url for url in panel.gets)
-    assert panel.posts == []
+    for name in ("alice", "bob"):
+        device = await _device(database, name)
+        assert panel.gets.count(f"panel/api/clients/get/{device['panel_email']}") >= 2
+    assert _post_bodies(panel, "clients/add") == []
+    assert len(panel.clients) == 2
 
 
 @pytest.mark.asyncio
-async def test_add_users_duplicate_add_attaches_from_a_live_get(database: Database) -> None:
+async def test_add_users_retries_rejected_update_before_attaching(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1), make_inbound(2)],
-        clients=[make_panel_client("alice", [1])],
         post_queue=[
             {"success": False, "msg": "duplicate email", "obj": None},
         ],
     )
-    # list said absent; the live row is missing inbound 2
     subscription = await make_subscription(database, panels=[panel])
-    await subscription.panel_svc.clients_snapshot(subscription.panels[0])
-    subscription.panel_svc._clients["panel"]._value = {}
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    with pytest.raises(PanelUnavailableError):
+        await subscription.business_svc.add_users("alice")
+    assert await database.get_metadata("user_sync_pending:alice") is not None
+    await subscription.business_svc.add_users("alice")
 
-    (await subscription.business_svc.add_users("alice"))
-
-    assert any("clients/get/" in url for url in panel.gets)
+    assert f"panel/api/clients/get/{device['panel_email']}" in panel.gets
     assert _post_bodies(panel, "/attach") == [{"inboundIds": [2]}]
+    assert await database.get_metadata("user_sync_pending:alice") is None
 
 
 @pytest.mark.asyncio
@@ -173,13 +197,18 @@ async def test_add_users_rejects_foreign_client_with_same_email(database: Databa
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1], uuid="ffffffff-ffff-ffff-ffff-ffffffffffff")],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(
+        make_panel_client(device["panel_email"], [1], uuid="ffffffff-ffff-ffff-ffff-ffffffffffff")
+    )
 
-    with pytest.raises(PanelRejectedError, match="different UUID"):
+    with pytest.raises(PanelUnavailableError, match="reconciliation is partial"):
         (await subscription.business_svc.add_users("alice"))
+    assert panel.clients[0].uuid == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    assert await database.get_metadata("user_sync_pending:alice") is not None
 
 
 @pytest.mark.asyncio
@@ -187,14 +216,17 @@ async def test_delete_user_calls_clients_del_once_per_panel(database: Database) 
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1), make_inbound(2)],
-        clients=[make_panel_client("alice", [1, 2])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1, 2], uuid=device["uuid"]))
 
     (await subscription.business_svc.delete_user("alice"))
 
-    assert [url for url, _ in panel.posts] == ["panel/api/clients/del/alice"]
+    paths = [url for url, _ in panel.posts]
+    assert paths.count(f"panel/api/clients/del/{device['panel_email']}") == 1
+    assert paths.index("panel/api/clients/bulkDisable") < paths.index(paths[-1])
     assert panel.clients == []
     assert not await database.user_exists("alice")
 
@@ -206,12 +238,10 @@ async def test_update_user_disables_regular_panel_only(
     regular = FakePanel(
         name="regular",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     whitelist = FakePanel(
         name="whitelist",
         inbounds=[make_inbound(2)],
-        clients=[make_panel_client("alice", [2])],
         local=False,
     )
     subscription = await make_subscription(
@@ -220,32 +250,34 @@ async def test_update_user_disables_regular_panel_only(
         whitelist_panel=whitelist,
     )
     (await create_alice(database))
+    device = await _device(database)
+    regular.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    whitelist.clients.append(make_panel_client(device["panel_email"], [2], uuid=device["uuid"]))
 
     (await subscription.business_svc.update_user("alice", enable=False, timee=True))
 
     record = await database.get_user("alice")
     assert record is not None
     assert (record["enabled"], record["enabled_time"]) == (0, 1)
-    assert [url for url, _ in regular.posts] == ["panel/api/clients/bulkDisable"]
-    assert _post_bodies(regular, "bulkDisable") == [{"emails": ["alice"]}]
+    assert _post_bodies(regular, "bulkDisable") == [{"emails": [device["panel_email"]]}]
     assert regular.clients[0].enable is False
-    assert whitelist.posts == []
     assert whitelist.clients[0].enable is True
 
 
 @pytest.mark.asyncio
-async def test_update_user_enable_uses_bulk_enable(database: Database) -> None:
+async def test_update_user_enable_restores_device(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(replace(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]), enable=False))
 
     (await subscription.business_svc.update_user("alice", enable=True))
 
-    assert [url for url, _ in panel.posts] == ["panel/api/clients/bulkEnable"]
+    assert panel.clients[0].uuid == device["uuid"]
     assert panel.clients[0].enable is True
 
 
@@ -259,8 +291,8 @@ async def test_update_user_repairs_previous_failed_sync(
     later_side: str,
     still_failing: bool,
 ) -> None:
-    regular = FakePanel(name="regular", clients=[make_panel_client("alice", [1])])
-    whitelist = FakePanel(name="whitelist", clients=[make_panel_client("alice", [2])])
+    regular = FakePanel(name="regular", inbounds=[make_inbound(1)])
+    whitelist = FakePanel(name="whitelist", inbounds=[make_inbound(2)])
     failed = regular if failed_side == "main" else whitelist
     rejection: dict[str, JsonValue] = {"success": False, "msg": "rejected", "obj": None}
     failed._post_payload = rejection
@@ -270,8 +302,11 @@ async def test_update_user_repairs_previous_failed_sync(
         whitelist_panel=whitelist,
     )
     await create_alice(database)
+    device = await _device(database)
+    regular.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    whitelist.clients.append(make_panel_client(device["panel_email"], [2], uuid=device["uuid"]))
 
-    with pytest.raises(PanelRejectedError):
+    with pytest.raises(PanelUnavailableError):
         await subscription.business_svc.update_user("alice", enable=False, wl_enable=False)
     assert await database.get_metadata("user_sync_pending:alice") is not None
     assert failed.clients[0].enable is True
@@ -287,7 +322,7 @@ async def test_update_user_repairs_previous_failed_sync(
         )
 
     if still_failing:
-        with pytest.raises(PanelRejectedError):
+        with pytest.raises(PanelUnavailableError):
             await update()
         assert await database.get_metadata("user_sync_pending:alice") is not None
         failed._post_payload = None
@@ -310,16 +345,18 @@ async def test_update_user_rejects_foreign_client(
     enabled: bool,
     whitelist: bool,
 ) -> None:
-    client = replace(make_panel_client("alice", [1], uuid=NEW_UUID), enable=not enabled)
-    panel = FakePanel(name="panel", clients=[client])
+    panel = FakePanel(name="panel", inbounds=[make_inbound(1)])
     subscription = await make_subscription(
         database,
         panels=[] if whitelist else [panel],
         whitelist_panel=panel if whitelist else None,
     )
     await create_alice(database)
+    device = await _device(database)
+    client = replace(make_panel_client(device["panel_email"], [1], uuid=NEW_UUID), enable=not enabled)
+    panel.clients.append(client)
 
-    with pytest.raises(PanelRejectedError, match="different UUID"):
+    with pytest.raises(PanelUnavailableError, match="reconciliation is partial"):
         await subscription.business_svc.update_user(
             "alice",
             enable=None if whitelist else enabled,
@@ -332,40 +369,44 @@ async def test_update_user_rejects_foreign_client(
 
 
 @pytest.mark.asyncio
-async def test_update_user_rejection_carries_panel_msg(database: Database) -> None:
+async def test_update_user_rejection_does_not_expose_panel_message(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
         post_payload={"success": False, "msg": "client not found: alice", "obj": None},
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
-    with pytest.raises(PanelRejectedError, match="client not found"):
+    with pytest.raises(PanelUnavailableError, match="reconciliation is partial") as exc:
         (await subscription.business_svc.update_user("alice", enable=False))
+    assert "client not found" not in str(exc.value)
+    assert await database.get_metadata("user_sync_pending:alice") is not None
 
 
 @pytest.mark.asyncio
 async def test_update_user_skips_panels_without_the_client(database: Database) -> None:
     # add_users never creates a client on a panel with no managed VLESS
     # inbounds; enable/disable must not fail on such panels
-    absent = FakePanel(name="absent", inbounds=[make_inbound(1)], clients=[])
+    absent = FakePanel(name="absent", inbounds=[make_inbound(1, protocol="trojan")], clients=[])
     present = FakePanel(
         name="present",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(
         database,
         panels=[absent, present],
     )
     (await create_alice(database))
+    device = await _device(database)
+    present.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.update_user("alice", enable=False))
 
     assert absent.posts == []
-    assert [url for url, _ in present.posts] == ["panel/api/clients/bulkDisable"]
+    assert present.clients[0].enable is False
 
 
 @pytest.mark.asyncio
@@ -381,91 +422,96 @@ async def test_whitelist_status_persists_without_whitelist_panel(
 
 
 @pytest.mark.asyncio
-async def test_update_uuid_rejects_invalid_value(
+async def test_account_update_rejects_device_uuid_mutation(
     database: Database,
     subscription: Subscription,
 ) -> None:
     (await create_alice(database))
-    with pytest.raises(ValidationError):
-        (await subscription.business_svc.update_uuid("alice", "not-a-uuid"))
-    record = await database.get_user("alice")
-    assert record is not None
-    assert str(record["uuid"]) == USER_UUID
+    before = await _device(database)
+    with pytest.raises(ConflictError, match="explicit device reset"):
+        await database.update_user("alice", uuid="not-a-uuid")
+    assert await _device(database) == before
 
 
 @pytest.mark.asyncio
-async def test_update_uuid_sends_full_row_with_new_id(database: Database) -> None:
-    existing = replace(
-        make_panel_client("alice", [1, 2]),
-        subId="sub-123",
-        comment="keep me",
-        tgId="777",
-    )
-    panel = FakePanel(name="panel", inbounds=[make_inbound(1)], clients=[existing])
+async def test_device_reset_preserves_panel_fields_with_new_identity(database: Database) -> None:
+    panel = FakePanel(name="panel", inbounds=[make_inbound(1), make_inbound(2)])
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    before = await _device(database)
+    old_link = await subscription.device_svc.get_link("alice", before["id"])
+    panel.clients.append(
+        replace(
+            make_panel_client(before["panel_email"], [1, 2], uuid=before["uuid"]),
+            subId="sub-123",
+            comment="keep me",
+            tgId="777",
+        )
+    )
 
-    (await subscription.business_svc.update_uuid("alice", NEW_UUID))
+    await subscription.device_svc.reset_device("alice", before["id"])
 
-    updates = _post_bodies(panel, "clients/update/")
-    assert len(updates) == 1
-    assert updates[0]["id"] == NEW_UUID
-    assert updates[0]["email"] == "alice"
-    assert updates[0]["subId"] == "sub-123"
-    assert updates[0]["comment"] == "keep me"
-    assert updates[0]["tgId"] == "777"
-    assert panel.clients[0].uuid == NEW_UUID
-    record = await database.get_user("alice")
-    assert record is not None
-    assert str(record["uuid"]) == NEW_UUID
+    after = await _device(database)
+    assert after["id"] == before["id"]
+    assert after["uuid"] != before["uuid"]
+    assert await subscription.device_svc.get_link("alice", before["id"]) != old_link
+    assert panel.clients[0].uuid == after["uuid"]
+    assert panel.clients[0].email == before["panel_email"]
+    assert (panel.clients[0].subId, panel.clients[0].comment, panel.clients[0].tgId) == (
+        "sub-123", "keep me", "777"
+    )
+    assert panel.clients[0].inboundIds == [1, 2]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("foreign_uuid", [NEW_UUID, "ffffffff-ffff-ffff-ffff-ffffffffffff"])
-async def test_update_uuid_rejects_foreign_client(database: Database, foreign_uuid: str) -> None:
-    client = make_panel_client("alice", [1], uuid=foreign_uuid)
-    panel = FakePanel(name="panel", clients=[client])
+async def test_device_reset_rejects_foreign_client(database: Database, foreign_uuid: str) -> None:
+    panel = FakePanel(name="panel", inbounds=[make_inbound(1)])
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
+    device = await _device(database)
+    client = make_panel_client(device["panel_email"], [1], uuid=foreign_uuid)
+    panel.clients.append(client)
 
-    with pytest.raises(PanelRejectedError, match="different UUID"):
-        await subscription.business_svc.update_uuid("alice", NEW_UUID)
+    with pytest.raises(ConflictError, match="another client"):
+        await subscription.device_svc.reset_device("alice", device["id"])
 
     assert panel.posts == []
     assert panel.clients == [client]
-    record = await database.get_user("alice")
-    assert record is not None
-    assert record["uuid"] == USER_UUID
-    assert await database.get_metadata("uuid_rollback_failed:alice") is not None
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].kind == "reset"
+    assert operations[0].old is not None
+    assert operations[0].old["uuid"] == device["uuid"]
 
 
 @pytest.mark.asyncio
 async def test_reset_recovery_rejects_foreign_client(database: Database) -> None:
-    client = make_panel_client("alice", [1], uuid="ffffffff-ffff-ffff-ffff-ffffffffffff")
-    panel = FakePanel(name="panel", clients=[client])
+    panel = FakePanel(name="panel", inbounds=[make_inbound(1)])
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
+    device = await _device(database)
+    client = make_panel_client(device["panel_email"], [1], uuid="ffffffff-ffff-ffff-ffff-ffffffffffff")
+    panel.clients.append(client)
 
-    with pytest.raises(PanelRejectedError, match="different UUID"):
-        await subscription.business_svc.reset_user("alice")
-    with pytest.raises(PanelRejectedError, match="different UUID"):
-        await subscription.business_svc.reconcile_user("alice")
+    with pytest.raises(ConflictError, match="another client"):
+        await subscription.device_svc.reset_device("alice", device["id"])
+    with pytest.raises(ConflictError, match="another client"):
+        await subscription.device_svc.recover_user("alice")
 
     assert panel.posts == []
     assert panel.clients == [client]
-    record = await database.get_user("alice")
-    assert record is not None
-    assert record["uuid"] == USER_UUID
-    assert record["token"] == "a" * 40
-    assert await database.get_metadata("user_reset_pending:alice") is not None
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].old is not None
+    assert operations[0].old["uuid"] == device["uuid"]
 
 
 @pytest.mark.asyncio
-async def test_update_uuid_skips_panels_without_client(database: Database) -> None:
+async def test_device_reset_waits_for_missing_panel_client(database: Database) -> None:
     synced = FakePanel(
         name="synced",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     unsynced = FakePanel(name="unsynced", inbounds=[make_inbound(2)])
     subscription = await make_subscription(
@@ -473,49 +519,65 @@ async def test_update_uuid_skips_panels_without_client(database: Database) -> No
         panels=[synced, unsynced],
     )
     (await create_alice(database))
+    device = await _device(database)
+    synced.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
-    (await subscription.business_svc.update_uuid("alice", NEW_UUID))
+    with pytest.raises(PanelUnavailableError):
+        await subscription.device_svc.reset_device("alice", device["id"])
 
-    assert [url for url, _ in synced.posts] == ["panel/api/clients/update/alice"]
     assert unsynced.posts == []
+    assert await subscription.device_svc.intents.operations("alice")
+    unsynced.clients.append(make_panel_client(device["panel_email"], [2], uuid=device["uuid"]))
+    await subscription.device_svc.recover_user("alice")
+    updated = await _device(database)
+    assert updated["uuid"] != device["uuid"]
+    assert synced.clients[0].uuid == unsynced.clients[0].uuid == updated["uuid"]
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
-async def test_rejected_uuid_update_marks_failure_without_compensation(
+async def test_rejected_device_reset_retains_intent_for_retry(
     database: Database,
 ) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1), make_inbound(2)],
-        clients=[make_panel_client("alice", [1, 2])],
         post_queue=[
             {"success": False, "msg": "rejected", "obj": None, "status_code": 201},
         ],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1, 2], uuid=device["uuid"]))
 
-    with pytest.raises(PanelRejectedError):
-        (await subscription.business_svc.update_uuid("alice", NEW_UUID))
+    with pytest.raises(PanelUnavailableError):
+        await subscription.device_svc.reset_device("alice", device["id"])
 
-    record = await database.get_user("alice")
-    assert record is not None
-    assert str(record["uuid"]) == USER_UUID
-    # one atomic attempt per panel, no multi-inbound compensation loop
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].old is not None
+    assert operations[0].old["uuid"] == device["uuid"]
     assert len(panel.posts) == 1
-    failures = await subscription.business_code_svc.get_rollback_failures()
-    assert "panel" in failures["uuid"]["alice"]["reason"]
+    await subscription.device_svc.recover_user("alice")
+    assert not await subscription.device_svc.intents.operations("alice")
+    updated = await _device(database)
+    assert updated["uuid"] != device["uuid"]
+    assert panel.clients[0].uuid == updated["uuid"]
 
 
 @pytest.mark.asyncio
-async def test_uuid_db_conflict_does_not_touch_panels(database: Database) -> None:
+async def test_device_uuid_collision_does_not_touch_panels(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (await create_alice(database))
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
     (
         await database.create_user(
             username="bob",
@@ -526,17 +588,14 @@ async def test_uuid_db_conflict_does_not_touch_panels(database: Database) -> Non
         )
     )
 
-    with pytest.raises(ConflictError) as conflict:
-        (await subscription.business_svc.update_uuid("alice", NEW_UUID))
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(NEW_UUID))
+    with pytest.raises(ConflictError, match="identity is already in use"):
+        await subscription.device_svc.reset_device("alice", device["id"])
 
-    assert isinstance(conflict.value.__cause__, DuplicateError)
     assert panel.posts == []
     assert panel.clients[0].uuid == USER_UUID
-    alice = await database.get_user("alice")
-    assert alice is not None
-    assert alice["uuid"] == USER_UUID
-    assert await database.get_metadata("uuid_rollback_failed:alice") is None
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") is None
+    assert await _device(database) == device
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
@@ -544,32 +603,40 @@ async def test_concurrent_uuid_claims_and_creation_are_serialized(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bob_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-    panel = FakePanel(
-        clients=[make_panel_client("alice", [1]), make_panel_client("bob", [1], uuid=bob_uuid)]
-    )
+    panel = FakePanel(inbounds=[make_inbound(1)])
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
     await database.create_user(
         username="bob", uuid=bob_uuid, token="b" * 40, fingerprint="chrome", displayname="Bob"
     )
+    alice = await _device(database)
+    bob = await _device(database, "bob")
+    for device in (alice, bob):
+        panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
     await database.add_code("invite", "register", uses=1)
     reserved, release = asyncio.Event(), asyncio.Event()
-    reserve = database.reserve_uuid
+    original_uuid4 = uuid.uuid4
+    calls = 0
 
-    async def hold_claim(
-        username: str, expected_uuid: str, uuid: str, marker: str, *, reset: str | None = None
-    ) -> None:
-        await reserve(username, expected_uuid, uuid, marker, reset=reset)
-        if username == "alice":
-            reserved.set()
-            await release.wait()
+    def conflicting_uuid4() -> uuid.UUID:
+        nonlocal calls
+        calls += 1
+        return uuid.UUID(NEW_UUID) if calls in {1, 3} else original_uuid4()
 
-    monkeypatch.setattr(database, "reserve_uuid", hold_claim)
-    task = asyncio.create_task(subscription.business_svc.update_uuid("alice", NEW_UUID))
+    post = subscription.device_svc._post
+
+    async def hold_claim(panel: XUiSession, route: str, body: Mapping[str, JsonValue]) -> None:
+        reserved.set()
+        await release.wait()
+        await post(panel, route, body)
+
+    monkeypatch.setattr(uuid, "uuid4", conflicting_uuid4)
+    monkeypatch.setattr(subscription.device_svc, "_post", hold_claim)
+    task = asyncio.create_task(subscription.device_svc.reset_device("alice", alice["id"]))
     try:
         await asyncio.wait_for(reserved.wait(), 5)
-        with pytest.raises(ConflictError, match="UUID exists"):
-            await subscription.business_svc.update_uuid("bob", NEW_UUID)
+        with pytest.raises(ConflictError, match="identity is already in use"):
+            await subscription.device_svc.reset_device("bob", bob["id"])
         with pytest.raises(DuplicateError):
             await database.create_user(
                 username="carol",
@@ -578,7 +645,7 @@ async def test_concurrent_uuid_claims_and_creation_are_serialized(
                 fingerprint="chrome",
                 displayname="Carol",
             )
-        with pytest.raises(DuplicateError):
+        with pytest.raises(ConflictError, match="explicit device reset"):
             await database.update_user("bob", uuid=NEW_UUID)
         with pytest.raises(DuplicateError):
             await database.register_with_code(
@@ -595,38 +662,42 @@ async def test_concurrent_uuid_claims_and_creation_are_serialized(
         assert code is not None
         assert code["uses"] == 1
         assert panel.posts == []
-        assert await database.get_metadata("uuid_rollback_failed:bob") is None
+        assert not await subscription.device_svc.intents.operations("bob")
     finally:
         release.set()
         await task
-    assert [url for url, _ in panel.posts] == ["panel/api/clients/update/alice"]
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") is None
+    assert (await _device(database))["uuid"] == NEW_UUID
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
-async def test_uuid_failure_reservation_survives_recovery_until_manual_clear(
-    database: Database,
+async def test_failed_reset_reserves_identity_until_successful_recovery(
+    database: Database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     panel = FakePanel(
-        clients=[make_panel_client("alice", [1])],
+        inbounds=[make_inbound(1)],
         post_payload={"success": False, "msg": "rejected", "obj": None},
     )
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
-    with pytest.raises(PanelRejectedError):
-        await subscription.business_svc.update_uuid("alice", NEW_UUID)
-    await subscription.business_svc.recover_pending()
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    with pytest.raises(DuplicateError):
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(NEW_UUID))
+    with pytest.raises(PanelUnavailableError):
+        await subscription.device_svc.reset_device("alice", device["id"])
+    with pytest.raises(PanelUnavailableError):
+        await subscription.device_svc.recover_user("alice")
+    assert len(await subscription.device_svc.intents.operations("alice")) == 1
+    with pytest.raises(DuplicateError, match="UUID already exists or is reserved"):
         await database.create_user(
             username="bob", uuid=NEW_UUID, token="b" * 40, fingerprint="chrome", displayname="Bob"
         )
-    # Clearing an unrelated failure cannot release Alice's claim.
     await subscription.business_code_svc.clear_rollback_failure("uuid", "bob")
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    await subscription.business_code_svc.clear_rollback_failure("uuid", "alice")
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") is None
-    assert await database.get_metadata("uuid_rollback_failed:alice") is None
+    assert len(await subscription.device_svc.intents.operations("alice")) == 1
+    panel._post_payload = None
+    await subscription.device_svc.recover_user("alice")
+    assert (await _device(database))["uuid"] == NEW_UUID
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
@@ -634,48 +705,53 @@ async def test_reset_reservation_survives_manual_clear_and_releases_after_replay
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     panel = FakePanel(
-        clients=[make_panel_client("alice", [1])],
+        inbounds=[make_inbound(1)],
         post_payload={"success": False, "msg": "rejected", "obj": None},
     )
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
     monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(NEW_UUID))
-    with pytest.raises(PanelRejectedError):
-        await subscription.business_svc.reset_user("alice")
+    with pytest.raises(PanelUnavailableError):
+        await subscription.device_svc.reset_device("alice", device["id"])
     await subscription.business_code_svc.clear_rollback_failure("uuid", "alice")
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    with pytest.raises(DuplicateError):
+    assert len(await subscription.device_svc.intents.operations("alice")) == 1
+    with pytest.raises(DuplicateError, match="UUID already exists or is reserved"):
         await database.create_user(
             username="bob", uuid=NEW_UUID, token="b" * 40, fingerprint="chrome", displayname="Bob"
         )
     panel._post_payload = None
-    await subscription.business_svc.recover_pending()
-    alice = await database.get_user("alice")
-    assert alice is not None
-    assert alice["uuid"] == NEW_UUID
+    await subscription.device_svc.recover_user("alice")
+    assert (await _device(database))["uuid"] == NEW_UUID
     assert panel.clients[0].uuid == NEW_UUID
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") is None
-    assert await database.get_metadata("user_reset_pending:alice") is None
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
 async def test_interrupted_claim_and_finalization_preserve_ownership(database: Database) -> None:
-    panel = FakePanel(clients=[make_panel_client("alice", [1])])
+    panel = FakePanel(inbounds=[make_inbound(1)])
     subscription = await make_subscription(database, panels=[panel])
     await create_alice(database)
-    await database.reserve_uuid("alice", USER_UUID, NEW_UUID, "123:interrupted")
-    await subscription.business_svc.recover_pending()
-    assert panel.posts == []
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    with pytest.raises(DatabaseError, match="identity changed"):
-        await database.finalize_uuid("alice", NEW_UUID, NEW_UUID)
-    assert await database.get_metadata("uuid_rollback_failed:alice") == "123:interrupted"
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    with pytest.raises(DatabaseError, match="ownership changed"):
-        await database.finalize_uuid("bob", USER_UUID, NEW_UUID)
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") == "alice"
-    await subscription.business_code_svc.clear_rollback_failure("uuid", "alice")
-    assert await database.get_metadata(f"uuid_reservation:{NEW_UUID}") is None
+    device = await _device(database)
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    await subscription.device_svc.intents.reserve_retirement(
+        "alice", device["id"], "reset", await subscription.device_svc.targets()
+    )
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].new is not None
+    new_uuid = operations[0].new["uuid"]
+    with pytest.raises(ConflictError, match="owner changed"):
+        await subscription.device_svc.intents.finish(replace(operations[0], account_id="wrong-owner"))
+    with pytest.raises(DuplicateError, match="UUID already exists or is reserved"):
+        await database.create_user(
+            username="bob", uuid=new_uuid, token="b" * 40, fingerprint="chrome", displayname="Bob"
+        )
+    assert await subscription.device_svc.intents.operations("alice") == operations
+    await subscription.device_svc.recover_user("alice")
+    assert (await _device(database))["uuid"] == new_uuid
+    assert not await subscription.device_svc.intents.operations("alice")
 
 
 @pytest.mark.asyncio
@@ -688,7 +764,7 @@ async def test_add_new_user_rolls_back_db_row_when_panel_rejects(
         post_status=201,
     )
     subscription = await make_subscription(database, panels=[panel])
-    with pytest.raises(PanelRejectedError):
+    with pytest.raises(PanelUnavailableError, match="provisioning failed"):
         (
             await subscription.business_svc.add_new_user(
                 "alice",
@@ -703,11 +779,10 @@ async def test_add_new_user_rolls_back_db_row_when_panel_rejects(
 
 
 @pytest.mark.asyncio
-async def test_add_users_quotes_username_in_attach_path(database: Database) -> None:
+async def test_add_users_uses_device_email_in_attach_path(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1), make_inbound(2)],
-        clients=[make_panel_client("quoted_user", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (
@@ -719,18 +794,19 @@ async def test_add_users_quotes_username_in_attach_path(database: Database) -> N
             displayname="Quoted",
         )
     )
+    device = await _device(database, "quoted_user")
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.add_users("quoted_user"))
 
-    assert panel.posts[0][0] == "panel/api/clients/quoted_user/attach"
+    assert f"panel/api/clients/{device['panel_email']}/attach" in [url for url, _ in panel.posts]
 
 
 @pytest.mark.asyncio
-async def test_delete_user_quotes_username_in_path(database: Database) -> None:
+async def test_delete_user_uses_device_email_in_path(database: Database) -> None:
     panel = FakePanel(
         name="panel",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("quoted_user", [1])],
     )
     subscription = await make_subscription(database, panels=[panel])
     (
@@ -742,33 +818,41 @@ async def test_delete_user_quotes_username_in_path(database: Database) -> None:
             displayname="Quoted",
         )
     )
+    device = await _device(database, "quoted_user")
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
     (await subscription.business_svc.delete_user("quoted_user"))
 
-    assert panel.posts[0][0] == "panel/api/clients/del/quoted_user"
+    assert f"panel/api/clients/del/{device['panel_email']}" in [url for url, _ in panel.posts]
 
 
 @pytest.mark.asyncio
-async def test_delete_user_skips_panels_without_the_client(database: Database) -> None:
-    # add_users never creates a client on a panel with no VLESS inbounds
-    # (or before a resync); delete must not fail on such panels
+async def test_delete_user_waits_for_missing_retirement_counters(database: Database) -> None:
     absent = FakePanel(name="absent", inbounds=[make_inbound(1)], clients=[])
     present = FakePanel(
         name="present",
         inbounds=[make_inbound(1)],
-        clients=[make_panel_client("alice", [1])],
     )
     subscription = await make_subscription(
         database,
         panels=[absent, present],
     )
     (await create_alice(database))
+    device = await _device(database)
+    present.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
 
-    (await subscription.business_svc.delete_user("alice"))
+    with pytest.raises(PanelUnavailableError, match="pending device recovery"):
+        await subscription.business_svc.delete_user("alice")
 
     assert absent.posts == []
-    assert [url for url, _ in present.posts] == ["panel/api/clients/del/alice"]
-    assert present.clients == []
+    assert await database.user_exists("alice")
+    operations = await subscription.device_svc.intents.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].kind == "account_delete"
+    absent.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+    await subscription.device_svc.recover_user("alice")
+    assert not await database.user_exists("alice")
+    assert present.clients == absent.clients == []
 
 
 @pytest.mark.asyncio

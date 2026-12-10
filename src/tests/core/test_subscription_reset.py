@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
 
 from db.database import Database
-from errors import (
-    PanelRejectedError,
-)
-from tests.support.panels import FakePanel, make_panel_client
+from errors import ConflictError, PanelUnavailableError
+from tests.support.panels import FakePanel, make_inbound, make_panel_client
 from tests.support.subscriptions import close_subscription, make_subscription
 from tests.support.users import USER_UUID
 
@@ -19,7 +16,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-NEW_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+__all__: list[str] = []
 
 
 @pytest.mark.asyncio
@@ -27,56 +24,67 @@ async def test_reset_finalization_and_startup_recovery(
     async_db: Database,
     tmp_path: Path,
 ) -> None:
-    from errors import DatabaseError
-
-    sub = await make_subscription(async_db, tmp_path)
+    panel = FakePanel(inbounds=[make_inbound(1)])
+    sub = await make_subscription(async_db, tmp_path, [panel])
     try:
         await create_alice(async_db)
+        devices = await async_db.list_usage_devices()
+        assert len(devices) == 1
+        device = devices[0]
+        panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
         await async_db.set_auth_token("alice", "x" * 100)
-        await async_db.set_metadata(
-            "user_reset_pending:alice",
-            '{"uuid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","token":"new-token"}',
+        old_link = await sub.device_svc.get_link("alice", device["id"])
+        await sub.device_svc.intents.reserve_retirement(
+            "alice", device["id"], "reset", await sub.device_svc.targets()
         )
-        with pytest.raises(DatabaseError, match="reset UUID"):
-            await async_db.finalize_reset("alice", NEW_UUID, "new-token")
-        assert await async_db.get_metadata("user_reset_pending:alice") is not None
-        await async_db.update_user("alice", uuid=NEW_UUID)
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].new is not None
+        new_uuid = operations[0].new["uuid"]
         await sub.start()
         user = await async_db.get_user("alice")
         assert user is not None
-        assert user["token"] == "new-token"
-        assert user["auth_token"] is None
-        assert await async_db.get_metadata("user_reset_pending:alice") is None
+        assert user["auth_token"] == "x" * 100
+        assert not await sub.device_svc.intents.operations("alice")
+        assert panel.clients[0].uuid == new_uuid
+        assert await sub.device_svc.get_link("alice", device["id"]) != old_link
     finally:
         await close_subscription(sub)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("db_uuid", [USER_UUID, NEW_UUID])
+@pytest.mark.parametrize("partial", [False, True])
 async def test_reset_recovery_replays_partial_panel_updates(
     async_db: Database,
     tmp_path: Path,
-    db_uuid: str,
+    partial: bool,
 ) -> None:
-    updated = FakePanel(name="updated", clients=[make_panel_client("alice", [1], uuid=NEW_UUID)])
-    stale = FakePanel(name="stale", clients=[make_panel_client("alice", [1])])
+    updated = FakePanel(name="updated", inbounds=[make_inbound(1)])
+    stale = FakePanel(name="stale", inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [updated, stale])
     try:
         await create_alice(async_db)
-        await async_db.update_user("alice", uuid=db_uuid)
+        devices = await async_db.list_usage_devices()
+        assert len(devices) == 1
+        device = devices[0]
+        for panel in (updated, stale):
+            panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
         await async_db.set_auth_token("alice", "x" * 100)
-        await async_db.set_metadata(
-            "user_reset_pending:alice",
-            json.dumps({"uuid": NEW_UUID, "token": "new-token", "old_uuid": USER_UUID}),
+        await sub.device_svc.intents.reserve_retirement(
+            "alice", device["id"], "reset", await sub.device_svc.targets()
         )
-        await async_db.set_metadata("uuid_rollback_failed:alice", "interrupted")
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].new is not None
+        new_uuid = operations[0].new["uuid"]
+        if partial:
+            await sub.device_svc._apply_panel(operations[0], sub.panels[0], [1])
         await sub.start()
         user = await async_db.get_user("alice")
         assert user is not None
-        assert (user["uuid"], user["token"], user["auth_token"]) == (NEW_UUID, "new-token", None)
-        assert updated.clients[0].uuid == stale.clients[0].uuid == NEW_UUID
-        assert await async_db.get_metadata("user_reset_pending:alice") is None
-        assert await async_db.get_metadata("uuid_rollback_failed:alice") is None
+        assert user["auth_token"] == "x" * 100
+        assert updated.clients[0].uuid == stale.clients[0].uuid == new_uuid
+        assert not await sub.device_svc.intents.operations("alice")
         await sub.business_svc.reconcile_user("alice")
     finally:
         await close_subscription(sub)
@@ -87,62 +95,67 @@ async def test_reset_recovery_retains_intent_until_panel_retry_succeeds(
     async_db: Database,
     tmp_path: Path,
 ) -> None:
-    accepted = FakePanel(name="accepted", clients=[make_panel_client("alice", [1])])
+    accepted = FakePanel(name="accepted", inbounds=[make_inbound(1)])
     rejected = FakePanel(
         name="rejected",
-        clients=[make_panel_client("alice", [1])],
+        inbounds=[make_inbound(1)],
         post_payload={"success": False, "msg": "rejected", "obj": None},
     )
     sub = await make_subscription(async_db, tmp_path, [accepted, rejected])
     try:
         await create_alice(async_db)
-        await async_db.set_metadata(
-            "user_reset_pending:alice",
-            '{"uuid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","token":"new-token"}',
+        devices = await async_db.list_usage_devices()
+        assert len(devices) == 1
+        device = devices[0]
+        for panel in (accepted, rejected):
+            panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+        await sub.device_svc.intents.reserve_retirement(
+            "alice", device["id"], "reset", await sub.device_svc.targets()
         )
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].new is not None
+        new_uuid = operations[0].new["uuid"]
         await sub.start()
-        user = await async_db.get_user("alice")
-        assert user is not None
-        assert (user["uuid"], user["token"]) == (USER_UUID, "a" * 40)
-        assert accepted.clients[0].uuid == NEW_UUID
-        assert rejected.clients[0].uuid == USER_UUID
-        assert await async_db.get_metadata("user_reset_pending:alice") is not None
-        assert await async_db.get_metadata("uuid_rollback_failed:alice") is not None
-        with pytest.raises(PanelRejectedError):
-            await sub.business_svc.reset_user("alice")
-        assert await async_db.get_metadata("user_reset_pending:alice") is not None
+        assert await sub.device_svc.intents.operations("alice")
+        with pytest.raises(PanelUnavailableError):
+            await sub.device_svc.recover_user("alice")
+        assert await sub.device_svc.intents.operations("alice")
         rejected._post_payload = None
-        await sub.business_svc.reconcile_user("alice")
-        user = await async_db.get_user("alice")
-        assert user is not None
-        assert (user["uuid"], user["token"]) == (NEW_UUID, "new-token")
-        assert accepted.clients[0].uuid == rejected.clients[0].uuid == NEW_UUID
-        assert await async_db.get_metadata("user_reset_pending:alice") is None
-        assert await async_db.get_metadata("uuid_rollback_failed:alice") is None
+        await sub.device_svc.recover_user("alice")
+        assert accepted.clients[0].uuid == rejected.clients[0].uuid == new_uuid
+        assert not await sub.device_svc.intents.operations("alice")
     finally:
         await close_subscription(sub)
 
 
 @pytest.mark.asyncio
-async def test_reset_request_recovers_previous_reset_before_starting_another(
+async def test_reset_request_waits_for_previous_reset_before_starting_another(
     async_db: Database,
     tmp_path: Path,
 ) -> None:
-    panel = FakePanel(clients=[make_panel_client("alice", [1])])
+    panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [panel])
     try:
         await create_alice(async_db)
-        await async_db.set_metadata(
-            "user_reset_pending:alice",
-            '{"uuid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","token":"new-token"}',
+        devices = await async_db.list_usage_devices()
+        assert len(devices) == 1
+        device = devices[0]
+        panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
+        await sub.device_svc.intents.reserve_retirement(
+            "alice", device["id"], "reset", await sub.device_svc.targets()
         )
-        result = await sub.business_svc.reset_user("alice")
-        user = await async_db.get_user("alice")
-        assert user is not None
-        assert (user["uuid"], user["token"]) == (result.uuid, result.token)
-        assert panel.clients[0].uuid == result.uuid
-        assert len(panel.posts) == 2
-        assert await async_db.get_metadata("user_reset_pending:alice") is None
+        with pytest.raises(ConflictError, match="requires device operation recovery"):
+            await sub.device_svc.reset_device("alice", device["id"])
+        await sub.device_svc.recover_user("alice")
+        first = await async_db.list_usage_devices()
+        assert len(first) == 1
+        await sub.device_svc.reset_device("alice", device["id"])
+        second = await async_db.list_usage_devices()
+        assert len(second) == 1
+        assert second[0]["uuid"] != first[0]["uuid"] != device["uuid"]
+        assert panel.clients[0].uuid == second[0]["uuid"]
+        assert not await sub.device_svc.intents.operations("alice")
     finally:
         await close_subscription(sub)
 

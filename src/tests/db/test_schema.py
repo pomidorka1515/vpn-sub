@@ -12,11 +12,14 @@ import pytest
 from constants import SESSION_MAX_AGE
 from custom_types import BandwidthInfo
 from db import Database
+from db.device_intents import DeviceIntentStore
 from errors import DuplicateError, MigrationError
-from tests.support.schema import drop_usage_cache_schema
+from tests.support.schema import create_legacy_schema, drop_usage_cache_schema
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+__all__: list[str] = []
 
 
 async def create_user(db: Database, username: str = "alice", *, token: str | None = None) -> None:
@@ -37,22 +40,29 @@ async def create_user(db: Database, username: str = "alice", *, token: str | Non
 async def test_usage_cache_migration_preserves_accounting_and_installs_invalidation(
     database: Database, db_path: Path
 ) -> None:
-    await create_user(database)
-    await database.update_user("alice", bw_limit=1, wl_bw_limit=1)
-    user = await database.get_user("alice")
-    assert user is not None
+    await database.close()
+    legacy = db_path.with_name("legacy-cache.sqlite3")
+    create_legacy_schema(legacy)
+    device_uuid = str(uuid.uuid4())
     saved = {
-        (kind, "panel", "alice", user["uuid"]): BandwidthInfo(100, 0, 100)
+        (kind, "panel", "alice", device_uuid): BandwidthInfo(100, 0, 100)
         for kind in ("main", "whitelist", "main_reset", "whitelist_reset")
     }
-    await database.increment_usages(
-        {"alice": (30, 40)}, baselines=saved, period=("2026-10", "2026-10-01")
-    )
-    await database.close()
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(legacy) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, fingerprint, displayname, "
+            "bw_limit_gb, wl_limit_gb, bw_used, wl_used) "
+            "VALUES ('alice', ?, 'token', 'chrome', 'Alice', 1, 1, 30, 40)",
+            (device_uuid,),
+        )
+        conn.executemany(
+            "INSERT INTO usage_baselines VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(*key, value.upload, value.download, value.total) for key, value in saved.items()],
+        )
+        conn.execute("INSERT INTO app_metadata VALUES ('watcher_usage_month', '2026-10')")
         drop_usage_cache_schema(conn)
         conn.execute("UPDATE schema_version SET version = 9")
-    migrated = Database(path=db_path, start_backup=False)
+    migrated = Database(path=legacy, start_backup=False)
     await migrated.start()
     try:
         assert await migrated.load_usage_baselines() == ("2026-10", saved)
@@ -65,11 +75,21 @@ async def test_usage_cache_migration_preserves_accounting_and_installs_invalidat
         assert (await migrated.load_usage_baselines())[1] == {
             key: value for key, value in saved.items() if key[0].startswith("whitelist")
         }
-        await migrated.update_user("alice", uuid=str(uuid.uuid4()))
+        devices = await migrated.list_usage_devices()
+        assert len(devices) == 1
+        async with migrated.transaction(immediate=True) as conn:
+            await conn.execute(
+                "UPDATE devices SET uuid = ?, generation = generation + 1 WHERE id = ?",
+                (str(uuid.uuid4()), devices[0]["id"]),
+            )
         assert await migrated.take_usage_changes() == {"alice"}
-        assert (await migrated.load_usage_baselines())[1] == {}
+        # Retired checkpoints stay until lifecycle settlement or account deletion.
+        assert (await migrated.load_usage_baselines())[1] == {
+            key: value for key, value in saved.items() if key[0].startswith("whitelist")
+        }
         await migrated.delete_user("alice")
         assert await migrated.take_usage_changes() == {"alice"}
+        assert (await migrated.load_usage_baselines())[1] == {}
         await create_user(migrated)
         assert await migrated.take_usage_changes() == {"alice"}
     finally:
@@ -81,35 +101,38 @@ async def test_usage_cache_migration_preserves_accounting_and_installs_invalidat
 async def test_usage_baseline_blob_migration(
     database: Database, db_path: Path, version: int
 ) -> None:
-    await create_user(database)
-    user = await database.get_user("alice")
-    assert user is not None
-    uuid = user["uuid"]
+    await database.close()
+    legacy = db_path.with_name("legacy-usage.sqlite3")
+    create_legacy_schema(legacy)
+    device_uuid = str(uuid.uuid4())
     saved = {
         "version": version,
         "month": "2026-10",
         "counters": {
-            "main": [["panel", "alice", uuid, 1, 2, 3], ["panel", "alice", "old", 4, 5, 9]],
-            "whitelist_reset": [["panel", "alice", uuid, 7, 8, 15]],
+            "main": [["panel", "alice", device_uuid, 1, 2, 3], ["panel", "alice", "old", 4, 5, 9]],
+            "whitelist_reset": [["panel", "alice", device_uuid, 7, 8, 15]],
         },
     }
-    await database.set_metadata("watcher_usage_baselines", json.dumps(saved))
-    await database.set_metadata("watcher_usage_month", "2026-09")
-    await database.close()
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(legacy) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, fingerprint, displayname) VALUES (?, ?, ?, ?, ?)",
+            ("alice", device_uuid, "token", "chrome", "Alice"),
+        )
+        conn.execute("INSERT INTO app_metadata VALUES (?, ?)", ("watcher_usage_baselines", json.dumps(saved)))
+        conn.execute("INSERT INTO app_metadata VALUES (?, ?)", ("watcher_usage_month", "2026-09"))
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
         conn.execute("UPDATE schema_version SET version = 8")
-    db = Database(path=db_path, start_backup=False)
+    db = Database(path=legacy, start_backup=False)
     await db.start()
     try:
         month, baselines = await db.load_usage_baselines()
         assert month == "2026-10"
         assert baselines == (
             {
-                ("main", "panel", "alice", uuid): BandwidthInfo(1, 2, 3),
-                ("whitelist_reset", "panel", "alice", uuid): BandwidthInfo(7, 8, 15),
+                ("main", "panel", "alice", device_uuid): BandwidthInfo(1, 2, 3),
+                ("whitelist_reset", "panel", "alice", device_uuid): BandwidthInfo(7, 8, 15),
             }
             if version == 2
             else {}
@@ -124,15 +147,17 @@ async def test_usage_baseline_blob_migration(
 async def test_invalid_usage_baseline_blob_is_a_migration_error(
     database: Database, db_path: Path, value: str
 ) -> None:
-    await database.set_metadata("watcher_usage_baselines", value)
     await database.close()
-    with sqlite3.connect(db_path) as conn:
+    legacy = db_path.with_name("legacy-invalid-usage.sqlite3")
+    create_legacy_schema(legacy)
+    with sqlite3.connect(legacy) as conn:
+        conn.execute("INSERT INTO app_metadata VALUES (?, ?)", ("watcher_usage_baselines", value))
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
         conn.execute("UPDATE schema_version SET version = 8")
     with pytest.raises(MigrationError, match="invalid legacy usage baselines metadata"):
-        await Database(path=db_path, start_backup=False).start()
+        await Database(path=legacy, start_backup=False).start()
 
 
 @pytest.mark.asyncio
@@ -207,24 +232,28 @@ async def test_session_expiry_migration_revokes_legacy_sessions(
     database: Database,
     db_path: Path,
 ) -> None:
-    await create_user(database)
-    await database.set_auth_token("alice", "legacy-web")
-    await database.set_admin_ui_session("legacy-admin")
     await database.close()
-    with sqlite3.connect(db_path) as conn:
+    legacy = db_path.with_name("legacy-sessions.sqlite3")
+    create_legacy_schema(legacy)
+    with sqlite3.connect(legacy) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, auth_token, fingerprint, displayname) "
+            "VALUES ('alice', 'original-uuid', 'original-token', 'legacy-web', 'chrome', 'Alice')"
+        )
+        conn.execute("UPDATE app_metadata SET value = 'legacy-admin' WHERE key = 'admin_ui_session'")
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
         conn.execute("DROP TABLE admin_sessions")
         conn.execute("DROP TABLE admin_identities")
         conn.execute("ALTER TABLE users DROP COLUMN auth_token_expires_at")
-        conn.execute("DROP INDEX idx_users_usage_sweep")
+        conn.execute("DROP INDEX IF EXISTS idx_users_usage_sweep")
         conn.execute("ALTER TABLE users DROP COLUMN admin_disabled")
         conn.execute("ALTER TABLE users DROP COLUMN admin_disabled_wl")
         conn.execute("DELETE FROM app_metadata WHERE key = 'admin_ui_session_expires_at'")
         conn.execute("ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts")
         conn.execute("UPDATE schema_version SET version = 4")
-    db = Database(path=db_path)
+    db = Database(path=legacy)
     await db.start()
     try:
         assert await db.auth_token_to_user("legacy-web") is None
@@ -233,7 +262,7 @@ async def test_session_expiry_migration_revokes_legacy_sessions(
         assert record is not None
         assert record["auth_token"] is None
         assert record["auth_token_expires_at"] is None
-        assert await db.token_to_user(record["token"]) == "alice"
+        assert await db.token_to_user("original-token") == "alice"
     finally:
         await db.close()
 
@@ -254,13 +283,16 @@ async def test_migration_repairs_negative_bandwidth_snapshot_values(
     db_path: Path,
 ) -> None:
     (await database.close())
-    connection = sqlite3.connect(db_path)
+    legacy = db_path.with_name("legacy-negative-snapshots.sqlite3")
+    create_legacy_schema(legacy)
+    connection = sqlite3.connect(legacy)
     drop_usage_cache_schema(connection)
     connection.executescript(
         """DROP TRIGGER usage_baselines_identity;
         DROP TABLE usage_baselines;
         DROP TABLE admin_sessions;
         DROP TABLE admin_identities;
+        PRAGMA legacy_alter_table = ON;
         ALTER TABLE users RENAME TO old_users;
         CREATE TABLE users (
             username TEXT PRIMARY KEY,
@@ -280,11 +312,9 @@ async def test_migration_repairs_negative_bandwidth_snapshot_values(
             ext_password_hash TEXT,
             created_at INTEGER NOT NULL DEFAULT 0
         );
-        INSERT INTO users SELECT username, uuid, token, fingerprint, displayname,
-            enabled, enabled_time, enabled_wl, expires_at, bw_limit_gb, bw_used,
-            wl_limit_gb, wl_used, ext_username, ext_password_hash, created_at
-        FROM old_users;
         DROP TABLE old_users;
+        INSERT INTO users (username, uuid, token, fingerprint, displayname)
+            VALUES ('alice', 'original-uuid', 'original-token', 'chrome', 'Alice');
         ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts;
         UPDATE schema_version SET version = 1;""",
     )
@@ -299,7 +329,7 @@ async def test_migration_repairs_negative_bandwidth_snapshot_values(
     connection.commit()
     connection.close()
 
-    db = Database(path=db_path)
+    db = Database(path=legacy)
     await db.start()
     try:
         rows = await db.get_bandwidth_snapshots("alice", 0)
@@ -314,7 +344,10 @@ async def test_migration_repairs_negative_bandwidth_snapshot_values(
 @pytest.mark.asyncio
 async def test_auth_token_migration_and_lookup(database: Database, db_path: Path) -> None:
     (await database.close())
-    connection = sqlite3.connect(db_path)
+    legacy = db_path.with_name("legacy-auth.sqlite3")
+    create_legacy_schema(legacy)
+    connection = sqlite3.connect(legacy)
+    connection.execute("PRAGMA legacy_alter_table = ON")
     drop_usage_cache_schema(connection)
     connection.executescript(
         """DROP TRIGGER usage_baselines_identity;
@@ -350,7 +383,7 @@ async def test_auth_token_migration_and_lookup(database: Database, db_path: Path
     )
     connection.close()
 
-    db = Database(path=db_path)
+    db = Database(path=legacy)
     await db.start()
     try:
         (await create_user(db))
@@ -370,7 +403,9 @@ async def test_auth_token_migration_and_lookup(database: Database, db_path: Path
 @pytest.mark.asyncio
 async def test_admin_ui_session_migration_from_version_3(database: Database, db_path: Path) -> None:
     (await database.close())
-    connection = sqlite3.connect(db_path)
+    legacy = db_path.with_name("legacy-admin-session.sqlite3")
+    create_legacy_schema(legacy)
+    connection = sqlite3.connect(legacy)
     drop_usage_cache_schema(connection)
     connection.execute("DROP TRIGGER usage_baselines_identity")
     connection.execute("DROP TABLE usage_baselines")
@@ -378,7 +413,7 @@ async def test_admin_ui_session_migration_from_version_3(database: Database, db_
     connection.execute("DROP TABLE admin_sessions")
     connection.execute("DROP TABLE admin_identities")
     connection.execute("ALTER TABLE users DROP COLUMN auth_token_expires_at")
-    connection.execute("DROP INDEX idx_users_usage_sweep")
+    connection.execute("DROP INDEX IF EXISTS idx_users_usage_sweep")
     connection.execute("ALTER TABLE users DROP COLUMN admin_disabled")
     connection.execute("ALTER TABLE users DROP COLUMN admin_disabled_wl")
     connection.execute("ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts")
@@ -386,11 +421,11 @@ async def test_admin_ui_session_migration_from_version_3(database: Database, db_
     connection.commit()
     connection.close()
 
-    db = Database(path=db_path)
+    db = Database(path=legacy)
     await db.start()
     try:
         assert (await db.admin_ui_session()) is None
-        with sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(legacy) as conn:
             assert (
                 conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0]
                 == Database.SCHEMA_VERSION
@@ -416,22 +451,27 @@ async def test_disable_intent_migration_preserves_legacy_flags(
     enabled: bool,
     enabled_wl: bool,
 ) -> None:
-    await create_user(database)
-    await database.set_user("alice", status=enabled, status_wl=enabled_wl)
     await database.close()
-    with sqlite3.connect(db_path) as conn:
+    legacy = db_path.with_name("legacy-disable.sqlite3")
+    create_legacy_schema(legacy)
+    with sqlite3.connect(legacy) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, fingerprint, displayname, enabled, enabled_wl) "
+            "VALUES ('alice', 'original-uuid', 'original-token', 'chrome', 'Alice', ?, ?)",
+            (int(enabled), int(enabled_wl)),
+        )
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
         conn.execute("DROP TABLE admin_sessions")
         conn.execute("DROP TABLE admin_identities")
-        conn.execute("DROP INDEX idx_users_usage_sweep")
+        conn.execute("DROP INDEX IF EXISTS idx_users_usage_sweep")
         conn.execute("ALTER TABLE users DROP COLUMN admin_disabled")
         conn.execute("ALTER TABLE users DROP COLUMN admin_disabled_wl")
         conn.execute("ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts")
         conn.execute("UPDATE schema_version SET version = 5")
     for _ in range(2):
-        db = Database(path=db_path, start_backup=False)
+        db = Database(path=legacy, start_backup=False)
         await db.start()
         try:
             state = await db.get_user("alice")
@@ -460,7 +500,13 @@ async def test_user_constraints_reverse_lookups_and_deletion(database: Database)
     (await create_user(database, token=token))
     (await database.set_telegram("alice", "123"))
     assert (await database.token_to_user(token)) == "alice"
-    assert await database.user_by_token(token) == await database.get_user("alice")
+    user = await database.get_user("alice")
+    resolved = await database.user_by_token(token)
+    assert user is not None
+    assert resolved is not None
+    assert resolved["account_id"] == user["account_id"]
+    assert resolved["username"] == "alice"
+    assert resolved["token"] == token
     assert await database.user_by_token("missing") is None
     assert (await database.ext_to_user("alice@example.test")) == "alice"
     assert (await database.tgid_to_user(123)) == "alice"
@@ -507,10 +553,15 @@ async def test_registration_sync_rollback_refunds_finite_code(database: Database
             displayname="Alice",
             ext_username="alice@example.test",
             ext_password_hash="hash",
+            device_targets=('{"name":"panel","whitelist":false,"inbounds":[]}',),
         )
     )
     assert (await database.get_code("invite")) is None
-    (await database.rollback_registration_sync("alice", (user_uuid, "invite", False)))
+    store = DeviceIntentStore(database)
+    operations = await store.operations("alice")
+    assert len(operations) == 1
+    await store.phase(operations[0], "rollback")
+    await store.finish(operations[0])
     assert not (await database.user_exists("alice"))
     restored = await database.get_code("invite")
     assert restored is not None
@@ -579,10 +630,18 @@ async def test_bandwidth_interval_migration_and_end_filtered_history(
     database: Database,
     db_path: Path,
 ) -> None:
-    await create_user(database)
-    await database.add_bandwidth_snapshot("alice", 100, 1, 2, 3, 4)
     await database.close()
-    with sqlite3.connect(db_path) as conn:
+    legacy_path = db_path.with_name("legacy-bandwidth.sqlite3")
+    create_legacy_schema(legacy_path)
+    with sqlite3.connect(legacy_path) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, fingerprint, displayname) "
+            "VALUES ('alice', 'original-uuid', 'original-token', 'chrome', 'Alice')"
+        )
+        conn.execute(
+            "INSERT INTO bandwidth_snapshots(username, ts, up, down, wl_up, wl_down) "
+            "VALUES ('alice', 100, 1, 2, 3, 4)"
+        )
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
@@ -590,7 +649,7 @@ async def test_bandwidth_interval_migration_and_end_filtered_history(
         conn.execute("DROP TABLE admin_identities")
         conn.execute("ALTER TABLE bandwidth_snapshots DROP COLUMN start_ts")
         conn.execute("UPDATE schema_version SET version = 6")
-    db = Database(path=db_path, start_backup=False)
+    db = Database(path=legacy_path, start_backup=False)
     await db.start()
     try:
         legacy = await db.get_bandwidth_snapshots("alice", 0)

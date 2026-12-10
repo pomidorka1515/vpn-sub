@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+__all__: list[str] = []
+
 
 @pytest.mark.asyncio
 async def test_usage_reads_only_metered_or_recovery_users(database: Database) -> None:
@@ -122,6 +124,7 @@ async def test_month_rollover_rebaselines_atomically(
     watch = BWatch(sub.res.cfg, db, sub, scheduled=False)
     total = 100
     missing = False
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -130,7 +133,7 @@ async def test_month_rollover_rebaselines_atomically(
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {} if missing else {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+        return {} if missing else {"panel": {email: BandwidthInfo(total, 0, total)}}
 
     async def no_snapshots(now: float) -> None:
         return None
@@ -146,6 +149,7 @@ async def test_month_rollover_rebaselines_atomically(
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await watch.bandwidth_check()
         total = 140
         await watch.bandwidth_check()
@@ -201,6 +205,7 @@ async def test_panel_outage_keeps_healthy_metering_and_rollover_running(
     recovery = AsyncMock()
     watch._quota = recovery  # type: ignore[method-assign]
     sample_clock = 0.0
+    email = ""
     monkeypatch.setattr("core.services.panel.monotonic", lambda: sample_clock)
 
     async def sample() -> None:
@@ -210,7 +215,7 @@ async def test_panel_outage_keeps_healthy_metering_and_rollover_running(
 
     def readings(total: int) -> None:
         for panel in panels:
-            panel.clients = [make_panel_client("alice", [1], up=total, down=0)]
+            panel.clients = [make_panel_client(email, [1], up=total, down=0, uuid=USER_UUID)]
 
     failed = {
         "one": {"one"},
@@ -228,6 +233,7 @@ async def test_panel_outage_keeps_healthy_metering_and_rollover_running(
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         readings(100)
         await sample()
         readings(140)

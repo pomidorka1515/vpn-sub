@@ -18,6 +18,8 @@ from tests.support.users import create_alice
 if TYPE_CHECKING:
     from db import Database
 
+__all__: list[str] = []
+
 
 @pytest.mark.asyncio
 async def test_indexed_recovery_matches_quota_rules(database: Database) -> None:
@@ -28,15 +30,15 @@ async def test_indexed_recovery_matches_quota_rules(database: Database) -> None:
     pending: set[str] = set()
     for number, (flags, expiry, main, whitelist) in enumerate(combinations):
         name = f"user{number:05}"
-        rows.append((name, name, name, *flags, expiry, *main, *whitelist))
+        rows.append((name, name, *flags, expiry, *main, *whitelist))
         if number % 13 == 0:
             pending.add(name)
     async with database.transaction(immediate=True) as conn:
         await conn.executemany(
-            "INSERT INTO users (username, uuid, token, enabled, enabled_time, enabled_wl, "
+            "INSERT INTO users (username, account_id, enabled, enabled_time, enabled_wl, "
             "admin_disabled, admin_disabled_wl, expires_at, bw_limit_gb, bw_used, "
             "wl_limit_gb, wl_used, fingerprint, displayname) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'chrome', 'User')",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'chrome', 'User')",
             rows,
         )
         await conn.executemany(
@@ -60,19 +62,32 @@ async def test_steady_poll_skips_bulk_reads_at_10k_users(
     now = int(time.time())
     async with database.transaction(immediate=True) as conn:
         await conn.executemany(
-            "INSERT INTO users (username, uuid, token, fingerprint, displayname, "
+            "INSERT INTO users (username, account_id, fingerprint, displayname, "
             "bw_limit_gb, bw_used, expires_at, enabled, enabled_time, admin_disabled) "
-            "VALUES (?, ?, ?, 'chrome', 'User', 1, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, 'chrome', 'User', 1, ?, ?, ?, ?, ?)",
             [
                 (
                     f"user{number:05}",
-                    f"00000000-0000-0000-0000-{number:012x}",
-                    f"{number:040x}",
+                    f"account{number:05}",
                     10**9 if number % 4 == 2 else 0,
                     now - 1 if number % 4 == 1 else 0,
                     int(number % 4 == 0),
                     int(number % 4 != 1),
                     int(number % 4 == 3),
+                )
+                for number in range(10_000)
+            ],
+        )
+        await conn.executemany(
+            "INSERT INTO devices (id, account_id, label, panel_email, token, uuid, created_at, updated_at) "
+            "VALUES (?, ?, 'Device', ?, ?, ?, 0, 0)",
+            [
+                (
+                    f"device{number:05}",
+                    f"account{number:05}",
+                    f"user{number:05}",
+                    f"{number:040x}",
+                    f"00000000-0000-0000-0000-{number:012x}",
                 )
                 for number in range(10_000)
             ],
@@ -159,12 +174,13 @@ async def test_both_panel_pools_share_one_projected_user_scan(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await create_alice(database, bw_limit_gb=1, wl_limit_gb=1)
-    state = await database.get_user("alice")
-    assert state is not None
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    device = devices[0]
     main = FakePanel(
-        name="main", clients=[make_panel_client("alice", [1], 5, 0, uuid=state["uuid"])]
+        name="main", clients=[make_panel_client(device["panel_email"], [1], 5, 0, uuid=device["uuid"])]
     )
-    wl = FakePanel(name="wl", clients=[make_panel_client("alice", [1], 7, 0, uuid=state["uuid"])])
+    wl = FakePanel(name="wl", clients=[make_panel_client(device["panel_email"], [1], 7, 0, uuid=device["uuid"])])
     sub = await make_subscription(database, panels=[main], whitelist_panel=wl)
     watch = BWatch(sub.res.cfg, database, sub, scheduled=False)
     scans = AsyncMock(wraps=database.list_sweep_users)
@@ -288,22 +304,27 @@ async def test_recovery_selection_uses_committed_usage(
     database: Database, monkeypatch: pytest.MonkeyPatch, whitelist: bool
 ) -> None:
     await create_alice(database, bw_limit_gb=1, wl_limit_gb=1)
+    devices = await database.list_usage_devices()
+    assert len(devices) == 1
+    email = devices[0]["panel_email"]
     sub = await make_subscription(database)
     watch = BWatch(sub.res.cfg, database, sub, scheduled=False)
-    traffic = AsyncMock(return_value={"panel": {"alice": BandwidthInfo(100, 0, 100)}})
+    traffic = AsyncMock(return_value={"panel": {email: BandwidthInfo(100, 0, 100)}})
     monkeypatch.setattr(sub.bandwidth_svc, "panel_traffic", traffic)
     try:
         await watch.bandwidth_check()
-        await database.update_user(
-            "alice",
-            status=whitelist,
-            status_wl=not whitelist,
-            bw_used=0 if whitelist else 10**9 - 10,
-            wl_bw_used=10**9 - 10 if whitelist else 0,
-        )
+        # Model a previously exhausted account just below its limit before
+        # the pending sample is committed, without creating an edit-sync intent.
+        async with database.transaction(immediate=True) as conn:
+            await conn.execute(
+                "UPDATE users SET enabled = ?, enabled_wl = ?, bw_used = ?, wl_used = ? "
+                "WHERE username = 'alice'",
+                (int(whitelist), int(not whitelist),
+                 0 if whitelist else 10**9 - 10, 10**9 - 10 if whitelist else 0),
+            )
         quota = AsyncMock(wraps=watch._quota)
         monkeypatch.setattr(watch, "_quota", quota)
-        traffic.return_value = {"panel": {"alice": BandwidthInfo(120, 0, 120)}}
+        traffic.return_value = {"panel": {email: BandwidthInfo(120, 0, 120)}}
         await watch.bandwidth_check()
         quota.assert_not_awaited()
         state = await database.get_user("alice")

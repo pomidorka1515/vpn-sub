@@ -9,7 +9,7 @@ import pytest
 
 from db import Database
 from db.admin import AdminIdentity
-from tests.support.schema import drop_usage_cache_schema
+from tests.support.schema import create_legacy_schema, drop_usage_cache_schema
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,22 +20,34 @@ pytestmark = pytest.mark.asyncio
 async def test_schema_7_upgrade_preserves_users_codes_and_root_session(
     database: Database, db_path: Path
 ) -> None:
-    await database.create_user(
-        username="legacy", uuid="uuid", token="token", fingerprint="chrome", displayname="Legacy"
-    )
-    await database.set_admin_ui_session("legacy-root-session")
     await database.close()
-    with sqlite3.connect(db_path) as conn:
+    legacy = db_path.with_name("legacy-admin-v7.sqlite3")
+    create_legacy_schema(legacy)
+    with sqlite3.connect(legacy) as conn:
+        conn.execute(
+            "INSERT INTO users (username, uuid, token, fingerprint, displayname) "
+            "VALUES ('legacy', 'uuid', 'token', 'chrome', 'Legacy')"
+        )
+        conn.execute("UPDATE app_metadata SET value = 'legacy-root-session' WHERE key = 'admin_ui_session'")
+        conn.execute(
+            "INSERT INTO app_metadata VALUES ('admin_ui_session_expires_at', ?)",
+            (str(int(time.time()) + 3600),),
+        )
+        conn.execute(
+            "INSERT INTO codes (code, action, permanent, uses, days, gb, wl_gb, created_at) "
+            "VALUES ('legacy-code', 'register', 0, 1, 0, 0, 0, 0)"
+        )
         drop_usage_cache_schema(conn)
         conn.execute("DROP TRIGGER usage_baselines_identity")
         conn.execute("DROP TABLE usage_baselines")
         conn.execute("DROP TABLE admin_sessions")
         conn.execute("DROP TABLE admin_identities")
         conn.execute("UPDATE schema_version SET version = 7")
-    upgraded = Database(path=db_path, start_backup=False)
+    upgraded = Database(path=legacy, start_backup=False)
     await upgraded.start()
     try:
         assert await upgraded.token_to_user("token") == "legacy"
+        assert await upgraded.get_code("legacy-code") is not None
         assert await upgraded.admin_ui_session() == "legacy-root-session"
         assert await upgraded.admin_identities("accounts") == []
         assert await upgraded.admin_identities("tokens") == []

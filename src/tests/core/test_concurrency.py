@@ -45,25 +45,24 @@ async def test_cancelled_registration_settles_siblings_then_compensates(
     rejected = FakePanel(name="rejected", inbounds=[make_inbound(1)])
     sub = await make_subscription(db, tmp_path, [accepted, rejected])
     started, release = asyncio.Event(), asyncio.Event()
-    original = sub.business_svc._post
+    original = sub.device_svc._post
 
     async def post(
         panel: XUiSession,
         route: str,
         body: Mapping[str, JsonValue],
-        what: str,
     ) -> None:
         if route.endswith("clients/add") and panel is sub.panels[0]:
-            await original(panel, route, body, what)
+            await original(panel, route, body)
             started.set()
             await release.wait()
         elif route.endswith("clients/add"):
             await started.wait()
             raise PanelRejectedError("second panel rejected") from None
         else:
-            await original(panel, route, body, what)
+            await original(panel, route, body)
 
-    sub.business_svc._post = post  # type: ignore[method-assign]
+    sub.device_svc._post = post  # type: ignore[method-assign]
     task: asyncio.Task[object] | None = None
     try:
         await sub.code_svc.add_code("invite", "register")
@@ -105,7 +104,7 @@ async def test_reset_delete_race_does_not_resurrect_client(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    panel = FakePanel(clients=[make_panel_client("alice", [1])], inbounds=[make_inbound(1)])
+    panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(db, tmp_path, [panel])
     await db.create_user(
         username="alice",
@@ -114,22 +113,25 @@ async def test_reset_delete_race_does_not_resurrect_client(
         fingerprint="chrome",
         displayname="Alice",
     )
+    devices = await db.list_usage_devices()
+    assert len(devices) == 1
+    device = devices[0]
+    panel.clients.append(make_panel_client(device["panel_email"], [1], uuid=device["uuid"]))
     started, release = asyncio.Event(), asyncio.Event()
-    original = sub.business_svc._post
+    original = sub.device_svc._post
 
     async def update(
         panel: XUiSession,
         route: str,
         body: Mapping[str, JsonValue],
-        what: str,
     ) -> None:
         started.set()
         await release.wait()
-        await original(panel, route, body, what)
+        await original(panel, route, body)
 
-    # Only pause UUID update; restore the method before delete acquires ownership.
-    sub.business_svc._post = update  # type: ignore[method-assign]
-    reset = asyncio.create_task(sub.business_svc.reset_user("alice"))
+    # Pause the reset write; delete must wait for the account owner.
+    sub.device_svc._post = update  # type: ignore[method-assign]
+    reset = asyncio.create_task(sub.device_svc.reset_device("alice", device["id"]))
     delete: asyncio.Task[None] | None = None
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -137,7 +139,7 @@ async def test_reset_delete_race_does_not_resurrect_client(
         await asyncio.sleep(0)
         assert panel.clients
         assert not delete.done()
-        sub.business_svc._post = original  # type: ignore[method-assign]
+        sub.device_svc._post = original  # type: ignore[method-assign]
         release.set()
         await reset
         await delete

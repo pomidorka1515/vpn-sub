@@ -1,9 +1,22 @@
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING
 
+from db.schema import SCHEMA_STATEMENTS
+
 if TYPE_CHECKING:
-    import sqlite3
+    from pathlib import Path
+
+__all__: list[str] = ["create_legacy_schema", "drop_usage_cache_schema"]
+
+
+def create_legacy_schema(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (1, 10)")
+        for statement in SCHEMA_STATEMENTS:
+            conn.execute(statement)
 
 
 def drop_usage_cache_schema(conn: sqlite3.Connection) -> None:

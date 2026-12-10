@@ -18,6 +18,18 @@ if TYPE_CHECKING:
 
     from db.state import UsageBaselineKey, UsageBaselines
 
+__all__: list[str] = []
+
+
+async def change_device_uuid(db: Database, device_id: str, uuid: str) -> None:
+    # Model the committed generation changes during panel I/O; lifecycle/reset
+    # behavior is exercised separately by the device-accounting tests.
+    async with db.transaction(immediate=True) as conn:
+        await conn.execute(
+            "UPDATE devices SET uuid = ?, generation = generation + 1 WHERE id = ?",
+            (uuid, device_id),
+        )
+
 
 @pytest.mark.asyncio
 async def test_accounting_persists_before_advancing_baselines(tmp_path: Path) -> None:
@@ -35,6 +47,7 @@ async def test_accounting_persists_before_advancing_baselines(tmp_path: Path) ->
             bw_limit_gb=10,
             wl_limit_gb=0,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await db.increment_usages(
             {}, baselines={("main", "panel", "alice", USER_UUID): BandwidthInfo(10, 20, 30)}
         )
@@ -45,7 +58,7 @@ async def test_accounting_persists_before_advancing_baselines(tmp_path: Path) ->
             *,
             work: str = "foreground",
         ) -> dict[str, BandwidthInfo]:
-            return {"alice": BandwidthInfo(20, 40, 60)}
+            return {email: BandwidthInfo(20, 40, 60)}
 
         sub.bandwidth_svc.all_traffic = traffic  # type: ignore[method-assign]
 
@@ -98,6 +111,7 @@ async def test_counter_reset_confirmation_and_restart(tmp_path: Path) -> None:
     watch = BWatch(sub.res.cfg, db, sub, scheduled=False)
     restarted = BWatch(sub.res.cfg, db, sub, scheduled=False)
     totals: dict[str, int | None] = {"main": 100, "whitelist": 200}
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -107,7 +121,7 @@ async def test_counter_reset_confirmation_and_restart(tmp_path: Path) -> None:
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
         total = totals["whitelist" if whitelist else "main"]
-        return {"panel": {} if total is None else {"alice": BandwidthInfo(total, 0, total)}}
+        return {"panel": {} if total is None else {email: BandwidthInfo(total, 0, total)}}
 
     sub.bandwidth_svc.panel_traffic = traffic  # type: ignore[method-assign]
     try:
@@ -120,6 +134,7 @@ async def test_counter_reset_confirmation_and_restart(tmp_path: Path) -> None:
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await watch.start()
         await watch.bandwidth_check()
         totals.update(main=10, whitelist=20)
@@ -169,6 +184,7 @@ async def test_panel_resets_account_full_confirmed_traffic(
     sub = await make_subscription(db, tmp_path)
     watch = BWatch(sub.res.cfg, db, sub, scheduled=False)
     totals: tuple[int | None, int] = readings[0]
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -178,7 +194,7 @@ async def test_panel_resets_account_full_confirmed_traffic(
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
         return {
-            panel: {} if total is None else {"alice": BandwidthInfo(total, 0, total)}
+            panel: {} if total is None else {email: BandwidthInfo(total, 0, total)}
             for panel, total in zip(("one", "two"), totals, strict=True)
         }
 
@@ -193,6 +209,7 @@ async def test_panel_resets_account_full_confirmed_traffic(
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await watch.start()
         for reading in readings:
             totals = reading
@@ -214,6 +231,7 @@ async def test_usage_baselines_do_not_cross_account_identities(tmp_path: Path) -
     sub = await make_subscription(db, tmp_path)
     watch = BWatch(sub.res.cfg, db, sub, scheduled=False)
     total = 100
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -222,7 +240,7 @@ async def test_usage_baselines_do_not_cross_account_identities(tmp_path: Path) -
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+        return {"panel": {email: BandwidthInfo(total, 0, total)}}
 
     sub.bandwidth_svc.panel_traffic = traffic  # type: ignore[method-assign]
     try:
@@ -235,11 +253,13 @@ async def test_usage_baselines_do_not_cross_account_identities(tmp_path: Path) -
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        device = (await db.list_usage_devices())[0]
+        email = device["panel_email"]
         await watch.start()
         await watch.bandwidth_check()
         total = 10
         await watch.bandwidth_check()  # Old identity has a pending reset.
-        await db.update_user("alice", uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        await change_device_uuid(db, device["id"], "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
         total = 12
         await watch.bandwidth_check()  # New identity starts a fresh baseline.
         total = 15
@@ -271,6 +291,8 @@ async def test_usage_revalidates_identity_changed_during_panel_read(
     watch = BWatch(sub.res.cfg, database, sub, scheduled=False)
     total = 100
     changed = False
+    device = (await database.list_usage_devices())[0]
+    email = device["panel_email"]
 
     async def traffic(
         whitelist: bool = False,
@@ -280,21 +302,24 @@ async def test_usage_revalidates_identity_changed_during_panel_read(
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
         if changed:
-            await database.update_user("alice", uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+            await change_device_uuid(database, device["id"], "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
             if restore_identity:
-                await database.update_user("alice", uuid=USER_UUID)
-        return {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+                await change_device_uuid(database, device["id"], USER_UUID)
+        return {"panel": {email: BandwidthInfo(total, 0, total)}}
 
     monkeypatch.setattr(sub.bandwidth_svc, "panel_traffic", traffic)
     try:
         await watch.bandwidth_check()
+        _, before = await database.load_usage_baselines()
         total, changed = 200, True
         await watch.bandwidth_check()
         state = await database.get_user("alice")
         assert state is not None
         assert state["bw_used"] == 0
         _, saved = await database.load_usage_baselines()
-        assert all(key[3] != USER_UUID for key in saved)
+        # A retired generation's checkpoint remains available for settlement;
+        # the in-flight sample must not advance it, even after an ABA change.
+        assert saved == before
     finally:
         await watch.close()
         await close_subscription(sub)
@@ -313,19 +338,21 @@ async def test_usage_refreshes_metering_membership_without_full_scan(
         bw_limit_gb=1,
         wl_limit_gb=1,
     )
-    traffic = AsyncMock(return_value={"panel": {"alice": BandwidthInfo(100, 0, 100)}})
+    email = (await database.list_usage_devices())[0]["panel_email"]
+    traffic = AsyncMock(return_value={"panel": {email: BandwidthInfo(100, 0, 100)}})
     monkeypatch.setattr(watch.sub.bandwidth_svc, "panel_traffic", traffic)
     await watch.bandwidth_check()
     scans = AsyncMock(wraps=database.list_sweep_users)
     monkeypatch.setattr(database, "list_sweep_users", scans)
     await database.update_user("alice", bw_limit=0)
     await database.update_user("alice", bw_limit=1)
-    traffic.return_value = {"panel": {"alice": BandwidthInfo(200, 0, 200)}}
+    traffic.return_value = {"panel": {email: BandwidthInfo(200, 0, 200)}}
     await watch.bandwidth_check()
     state = await database.get_user("alice")
     assert state is not None
     assert (state["bw_used"], state["wl_used"]) == (0, 100)
     await database.delete_user("alice")
+    traffic.return_value = {"panel": {}}
     await watch.bandwidth_check()
     assert not watch.mem
     assert not watch.wl_mem
@@ -348,7 +375,8 @@ async def test_usage_reloads_after_failed_commit_acknowledgement(
         displayname="Alice",
         bw_limit_gb=1,
     )
-    traffic = AsyncMock(return_value={"panel": {"alice": BandwidthInfo(100, 0, 100)}})
+    email = (await database.list_usage_devices())[0]["panel_email"]
+    traffic = AsyncMock(return_value={"panel": {email: BandwidthInfo(100, 0, 100)}})
     monkeypatch.setattr(watch.sub.bandwidth_svc, "panel_traffic", traffic)
     await watch.bandwidth_check()
     increment = database.increment_usages
@@ -357,13 +385,13 @@ async def test_usage_reloads_after_failed_commit_acknowledgement(
         await increment(*args, **kwargs)  # type: ignore[arg-type]
         raise failure from None
 
-    traffic.return_value = {"panel": {"alice": BandwidthInfo(140, 0, 140)}}
+    traffic.return_value = {"panel": {email: BandwidthInfo(140, 0, 140)}}
     with monkeypatch.context() as patch:
         patch.setattr(database, "increment_usages", commit_then_fail)
         with pytest.raises(failure):
             await watch.bandwidth_check()
     await watch.bandwidth_check()
-    traffic.return_value = {"panel": {"alice": BandwidthInfo(150, 0, 150)}}
+    traffic.return_value = {"panel": {email: BandwidthInfo(150, 0, 150)}}
     await watch.bandwidth_check()
     state = await database.get_user("alice")
     assert state is not None
@@ -386,7 +414,8 @@ async def test_usage_rebuilds_after_interrupted_dirty_refresh(
         displayname="Alice",
         bw_limit_gb=1,
     )
-    traffic = AsyncMock(return_value={"panel": {"alice": BandwidthInfo(100, 0, 100)}})
+    email = (await database.list_usage_devices())[0]["panel_email"]
+    traffic = AsyncMock(return_value={"panel": {email: BandwidthInfo(100, 0, 100)}})
     monkeypatch.setattr(watch.sub.bandwidth_svc, "panel_traffic", traffic)
     await watch.bandwidth_check()
     await database.update_user("alice", bw_limit=0)
@@ -399,10 +428,10 @@ async def test_usage_rebuilds_after_interrupted_dirty_refresh(
     assert await database.take_usage_changes() == set()
     scans = AsyncMock(wraps=database.list_sweep_users)
     monkeypatch.setattr(database, "list_sweep_users", scans)
-    traffic.return_value = {"panel": {"alice": BandwidthInfo(200, 0, 200)}}
+    traffic.return_value = {"panel": {email: BandwidthInfo(200, 0, 200)}}
     await watch.bandwidth_check()
     scans.assert_awaited_once_with(active=True)
-    traffic.return_value = {"panel": {"alice": BandwidthInfo(230, 0, 230)}}
+    traffic.return_value = {"panel": {email: BandwidthInfo(230, 0, 230)}}
     await watch.bandwidth_check()
     state = await database.get_user("alice")
     assert state is not None

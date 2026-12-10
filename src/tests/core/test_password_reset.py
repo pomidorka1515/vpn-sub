@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from core import Subscription
     from db import Database
 
+__all__: list[str] = []
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -37,6 +39,7 @@ async def test_password_reset_is_single_use_and_revokes_session(
     token = await issue(database, subscription)
     await database.set_auth_token("alice", "a" * 100)
     before = await database.get_user("alice")
+    devices_before = await database.list_usage_devices()
     await subscription.account_svc.reset_password(token, " new-password ")
     assert (
         await subscription.password_svc.validate_credentials("alice-login", " new-password ")
@@ -49,8 +52,9 @@ async def test_password_reset_is_single_use_and_revokes_session(
     after = await database.get_user("alice")
     assert before is not None
     assert after is not None
-    for field in ("uuid", "token", "ext_username"):
+    for field in ("account_id", "ext_username"):
         assert after[field] == before[field]
+    assert await database.list_usage_devices() == devices_before
     with pytest.raises(NotFoundError):
         await subscription.account_svc.reset_password(token, "another-password")
 

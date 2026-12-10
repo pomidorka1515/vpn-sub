@@ -10,12 +10,14 @@ from pathlib import Path
 import pytest
 
 from api.application import create_api_application
+from api.middleware import log as http_log
 from asgi import create_asgi_application
 from loggers.level import TRACE
 from serve import server_config
 
 
 def test_server_settings_and_environment_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http_log, "level", http_log.level)
     monkeypatch.delenv("APP_BIND", raising=False)
     assert server_config().bind == ["127.0.0.1:5550"]
     monkeypatch.setenv("APP_BIND", "127.0.0.1:4321")
@@ -27,10 +29,10 @@ def test_server_settings_and_environment_precedence(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("LOGLEVEL_HTTP", raising=False)
     monkeypatch.setenv("LOGLEVEL_HTTP", "TRACE")
     create_api_application()
-    assert logging.getLogger("HTTP").level == TRACE
+    assert http_log.level == TRACE
     monkeypatch.setenv("LOGLEVEL_HTTP", "WARNING")
     create_api_application()
-    assert logging.getLogger("HTTP").level == logging.WARNING
+    assert http_log.level == logging.WARNING
 
 
 @pytest.mark.asyncio
@@ -124,7 +126,10 @@ async def smoke():
                         output, _ = await process.communicate()
                         pytest.fail(output.decode())
                     await asyncio.sleep(0.05)
-            writer.write(b"GET /smoke HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            writer.write(
+                b"GET /smoke?token=private-token HTTP/1.1\r\nHost: localhost\r\n"
+                b"User-Agent: private-agent\r\nConnection: close\r\n\r\n"
+            )
             await writer.drain()
             response = await reader.read()
             writer.close()
@@ -136,7 +141,10 @@ async def smoke():
         assert process.returncode == 0, output.decode()
         logs = output.decode()
         assert "[hypercorn.error] [main] Running on" in logs
-        assert '[HTTP] [main] 127.0.0.1 > "GET /smoke HTTP/1.1" \x1b[32m200\x1b[0m 5b "-"' in logs
+        assert '[HTTP] [main] - > "GET /<redacted> HTTP/1.1" \x1b[32m200\x1b[0m 5b "-"' in logs
+        assert "private-token" not in logs
+        assert "private-agent" not in logs
+        assert "127.0.0.1 >" not in logs
         assert "\x1b[" in logs
         assert (tmp_path / "smoke.closed").read_text() == "closed"
     finally:

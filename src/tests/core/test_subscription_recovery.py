@@ -9,10 +9,10 @@ import pytest
 import pytest_asyncio
 
 from db.database import Database
+from db.device_intents import DeviceIntentStore
 from errors import (
     ConflictError,
     NotFoundError,
-    PanelRejectedError,
     PanelUnavailableError,
 )
 from session.transport import PanelResponse
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from config import JsonValue
+    from db.device_intents import DeviceOperation
     from session.client import XUiSession
 
 NEW_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -57,52 +58,57 @@ async def test_subscription_start_runs_recovery_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replacement", [None, USER_UUID])
-async def test_recovery_rechecks_create_marker_after_waiting_for_ownership(
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_recovery_rechecks_device_intent_after_waiting_for_ownership(
     async_db: Database,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    replacement: str | None,
+    replacement: bool,
 ) -> None:
     panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [panel])
-    creation_ready = asyncio.Event()
-    snapshot_taken = asyncio.Event()
-    delete_metadata = async_db.delete_metadata
-    list_metadata = async_db.list_metadata
-    key = "user_create_pending:alice"
+    recovery_waiting = asyncio.Event()
+    run = sub.res.coordinator.run
 
-    async def finish_creation(key_to_delete: str) -> None:
-        if key_to_delete == key:
-            creation_ready.set()
-            await asyncio.wait_for(snapshot_taken.wait(), timeout=5)
-        await delete_metadata(key_to_delete)
-        if key_to_delete == key and replacement is not None:
-            await async_db.set_metadata(key, replacement)
+    async def observe_run[T](
+        users: Sequence[str], operation: Callable[[], Coroutine[object, object, T]], *, name: str
+    ) -> T:
+        if name == "core:recover-device-snapshot":
+            recovery_waiting.set()
+        return await run(users, operation, name=name)
 
-    async def snapshot(prefix: str) -> dict[str, str]:
-        markers = await list_metadata(prefix)
-        if prefix == "user_create_pending:":
-            assert markers == {key: NEW_UUID}
-            snapshot_taken.set()
-        return markers
-
-    monkeypatch.setattr(async_db, "delete_metadata", finish_creation)
-    monkeypatch.setattr(async_db, "list_metadata", snapshot)
+    monkeypatch.setattr(sub.res.coordinator, "run", observe_run)
     try:
-        async with asyncio.TaskGroup() as group:
-            creation = group.create_task(
-                sub.business_svc.add_new_user("alice", "Alice", userid=NEW_UUID),
-            )
-            await asyncio.wait_for(creation_ready.wait(), timeout=5)
-            group.create_task(sub.business_svc.recover_pending())
-        assert creation.result().uuid == NEW_UUID
-        user = await async_db.get_user("alice")
-        assert user is not None
-        assert user["uuid"] == NEW_UUID
+        await async_db.create_user(
+            username="alice", uuid=NEW_UUID, token="a" * 40, fingerprint="chrome",
+            displayname="Alice", device_targets=await sub.device_svc.targets(),
+        )
+        original = (await sub.device_svc.intents.operations("alice"))[0]
+        assert original.new is not None
+        panel.clients.append(make_panel_client(original.new["panel_email"], [1], uuid=NEW_UUID))
+
+        async def finish_and_replace() -> asyncio.Task[None]:
+            recovery = asyncio.create_task(sub.device_svc.recover_pending())
+            await asyncio.wait_for(recovery_waiting.wait(), timeout=5)
+            await sub.device_svc.intents.finish(original)
+            if replacement:
+                await sub.device_svc.intents.reserve_retirement(
+                    "alice", original.device_id, "reset", await sub.device_svc.targets()
+                )
+            return recovery
+
+        recovery = await run(["alice"], finish_and_replace, name="test:replace-device-intent")
+        await recovery
+        assert await async_db.user_exists("alice")
         assert len(panel.clients) == 1
         assert panel.clients[0].uuid == NEW_UUID
-        assert await async_db.get_metadata(key) == replacement
+        assert panel.posts == []
+        pending = await sub.device_svc.intents.operations("alice")
+        assert len(pending) == int(replacement)
+        if pending:
+            assert pending[0].kind == "reset"
+            assert pending[0].id != original.id
+        assert await async_db.get_metadata("user_sync_pending:alice") is None
     finally:
         await close_subscription(sub)
 
@@ -117,22 +123,22 @@ async def test_registration_recovery_does_not_rollback_confirmed_registration(
     sub = await make_subscription(async_db, tmp_path, [panel])
     confirmation_ready = asyncio.Event()
     recovery_waiting = asyncio.Event()
-    confirm = async_db.confirm_registration_sync
+    finish = sub.device_svc.intents.finish
     run = sub.res.coordinator.run
 
-    async def delayed_confirm(username: str) -> None:
+    async def delayed_confirm(operation: DeviceOperation) -> None:
         confirmation_ready.set()
         await asyncio.wait_for(recovery_waiting.wait(), timeout=5)
-        await confirm(username)
+        await finish(operation)
 
     async def observe_run[T](
         users: Sequence[str], operation: Callable[[], Coroutine[object, object, T]], *, name: str
     ) -> T:
-        if name == "core:_rollback_registered_user":
+        if name == "core:recover-device-snapshot":
             recovery_waiting.set()
         return await run(users, operation, name=name)
 
-    monkeypatch.setattr(async_db, "confirm_registration_sync", delayed_confirm)
+    monkeypatch.setattr(sub.device_svc.intents, "finish", delayed_confirm)
     monkeypatch.setattr(sub.res.coordinator, "run", observe_run)
     try:
         await sub.code_svc.add_code("invite", "register")
@@ -147,11 +153,13 @@ async def test_registration_recovery_does_not_rollback_confirmed_registration(
                 ),
             )
             await asyncio.wait_for(confirmation_ready.wait(), timeout=5)
-            group.create_task(sub.business_code_svc.recover_rollback_failures())
+            group.create_task(sub.device_svc.recover_pending())
         created = registration.result()
         user = await async_db.get_user("alice")
         assert user is not None
-        assert user["uuid"] == created.uuid
+        devices = await async_db.list_usage_devices()
+        assert len(devices) == 1
+        assert devices[0]["uuid"] == created.uuid
         assert len(panel.clients) == 1
         assert panel.clients[0].uuid == created.uuid
         assert await async_db.pending_registrations() == []
@@ -175,7 +183,7 @@ async def test_registration_recovery_skips_replaced_pending_identity(
     async def observe_run[T](
         users: Sequence[str], operation: Callable[[], Coroutine[object, object, T]], *, name: str
     ) -> T:
-        if name == "core:_rollback_registered_user":
+        if name == "core:recover-device-snapshot":
             recovery_waiting.set()
         return await run(users, operation, name=name)
 
@@ -189,6 +197,7 @@ async def test_registration_recovery_skips_replaced_pending_identity(
             displayname="Alice",
             ext_username="alice",
             ext_password_hash="hash",
+            device_targets=await sub.device_svc.targets(),
         )
 
     monkeypatch.setattr(sub.res.coordinator, "run", observe_run)
@@ -198,17 +207,23 @@ async def test_registration_recovery_skips_replaced_pending_identity(
 
         async def replace_and_release() -> asyncio.Task[None]:
             await register(NEW_UUID, "first")
-            recovery = asyncio.create_task(sub.business_code_svc.recover_rollback_failures())
+            original = (await sub.device_svc.intents.operations("alice"))[0]
+            recovery = asyncio.create_task(sub.device_svc.recover_pending())
             await asyncio.wait_for(recovery_waiting.wait(), timeout=5)
-            await async_db.rollback_registration_sync("alice", (NEW_UUID, "first", False))
+            await sub.device_svc.intents.phase(original, "rollback")
+            await sub.device_svc.intents.finish(original)
             await register(USER_UUID, "second")
             return recovery
 
         recovery = await run(["alice"], replace_and_release, name="test:replace-registration")
         await recovery
         assert await async_db.registration_identity("alice") == (USER_UUID, "second", False)
-        assert len(panel.clients) == 1
-        assert panel.clients[0].uuid == USER_UUID
+        pending = await sub.device_svc.intents.operations("alice")
+        assert len(pending) == 1
+        assert pending[0].kind == "account_create"
+        assert pending[0].new is not None
+        assert pending[0].new["uuid"] == USER_UUID
+        assert panel.posts == []
         assert await async_db.get_code("second") is None
         assert await async_db.get_metadata("registration_rollback_failed:alice") is None
     finally:
@@ -274,21 +289,21 @@ async def test_ambiguous_accepted_add_is_compensated(
 ) -> None:
     panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [panel])
-    original = sub.business_svc._post
+    original = sub.device_svc._post
 
     async def lost_response(
         panel: XUiSession,
         route: str,
         body: Mapping[str, JsonValue],
-        what: str,
     ) -> None:
-        sub.business_svc._post = original  # type: ignore[method-assign]
-        await original(panel, route, body, what)
-        raise PanelUnavailableError("response lost after accepted add") from None
+        await original(panel, route, body)
+        if route.endswith("clients/add"):
+            sub.device_svc._post = original  # type: ignore[method-assign]
+            raise PanelUnavailableError("response lost after accepted add") from None
 
     try:
         await sub.code_svc.add_code("invite", "register")
-        sub.business_svc._post = lost_response  # type: ignore[method-assign]
+        sub.device_svc._post = lost_response  # type: ignore[method-assign]
         with pytest.raises(PanelUnavailableError):
             await sub.business_code_svc.register_with_code(
                 code="invite",
@@ -350,7 +365,7 @@ async def test_registration_partial_writes_cleaned_before_code_refund(
     sub = await make_subscription(async_db, tmp_path, [accepted, rejected])
     try:
         await sub.code_svc.add_code("invite", "register")
-        with pytest.raises(PanelRejectedError):
+        with pytest.raises(PanelUnavailableError):
             await sub.business_code_svc.register_with_code(
                 code="invite",
                 username="alice",
@@ -380,20 +395,15 @@ async def test_failed_panel_cleanup_retains_identity_and_recovery_refunds_once(
         post_payload={"success": False, "msg": "rejected", "obj": None},
     )
     sub = await make_subscription(async_db, tmp_path, [accepted, rejected])
-    original = sub.business_svc.rollback_panel_clients
+    original = sub.device_svc._rollback_account
 
-    async def fail_cleanup(
-        username: str,
-        *,
-        expected_uuid: str | None = None,
-        work: str = "foreground",
-    ) -> None:
+    async def fail_cleanup(username: str) -> None:
         raise PanelUnavailableError("cleanup unavailable") from None
 
     try:
         await sub.code_svc.add_code("invite", "register")
-        sub.business_svc.rollback_panel_clients = fail_cleanup  # type: ignore[method-assign]
-        with pytest.raises(PanelRejectedError):
+        sub.device_svc._rollback_account = fail_cleanup  # type: ignore[method-assign]
+        with pytest.raises(PanelUnavailableError):
             await sub.business_code_svc.register_with_code(
                 code="invite",
                 username="alice",
@@ -402,14 +412,15 @@ async def test_failed_panel_cleanup_retains_identity_and_recovery_refunds_once(
                 ext_password="secret",
             )
         assert await async_db.user_exists("alice")
-        assert await async_db.pending_registrations() == ["alice"]
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].kind == "account_create"
         assert await async_db.get_code("invite") is None
-        assert await async_db.get_metadata("registration_rollback_failed:alice") is not None
         with pytest.raises(ConflictError):
-            await sub.business_svc.reset_user("alice")
-        sub.business_svc.rollback_panel_clients = original  # type: ignore[method-assign]
-        await sub.business_code_svc.recover_rollback_failures()
-        await sub.business_code_svc.recover_rollback_failures()
+            await sub.device_svc.reset_device("alice", operations[0].device_id)
+        sub.device_svc._rollback_account = original  # type: ignore[method-assign]
+        await sub.device_svc.recover_user("alice")
+        await sub.device_svc.recover_user("alice")
         assert accepted.clients == []
         assert not await async_db.user_exists("alice")
         code = await async_db.get_code("invite")
@@ -420,21 +431,25 @@ async def test_failed_panel_cleanup_retains_identity_and_recovery_refunds_once(
 
 
 @pytest.mark.asyncio
-async def test_atomic_created_user_marker_and_rollback_repository(async_db: Database) -> None:
+async def test_atomic_created_user_intent_and_rollback_repository(async_db: Database) -> None:
     await async_db.create_user(
         username="alice",
         uuid=USER_UUID,
         token="a" * 40,
         fingerprint="chrome",
         displayname="Alice",
-        pending_sync=True,
+        device_targets=('{"name":"panel","whitelist":false,"inbounds":[1]}',),
     )
-    assert await async_db.get_metadata("user_create_pending:alice") == USER_UUID
+    store = DeviceIntentStore(async_db)
+    operations = await store.operations("alice")
+    assert len(operations) == 1
+    assert operations[0].kind == "account_create"
     await async_db.set_metadata("user_sync_pending:alice", "reconcile")
-    await async_db.rollback_created_user("alice", USER_UUID)
-    await async_db.rollback_created_user("alice", USER_UUID)
+    await store.phase(operations[0], "rollback")
+    await store.finish(operations[0])
+    await store.finish(operations[0])
     assert not await async_db.user_exists("alice")
-    assert await async_db.get_metadata("user_create_pending:alice") is None
+    assert not await store.operations("alice")
     assert await async_db.get_metadata("user_sync_pending:alice") is None
 
 
@@ -443,7 +458,7 @@ async def test_pending_creation_panel_cleanup_recovers(
     async_db: Database,
     tmp_path: Path,
 ) -> None:
-    panel = FakePanel(clients=[make_panel_client("alice", [1])])
+    panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [panel])
     try:
         await async_db.create_user(
@@ -452,22 +467,28 @@ async def test_pending_creation_panel_cleanup_recovers(
             token="a" * 40,
             fingerprint="chrome",
             displayname="Alice",
-            pending_sync=True,
+            device_targets=await sub.device_svc.targets(),
         )
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].new is not None
+        credentials = operations[0].new
+        panel.clients.append(make_panel_client(credentials["panel_email"], [1], uuid=credentials["uuid"]))
+        await sub.device_svc.intents.phase(operations[0], "applying")
         await sub.start()
         assert panel.clients == []
         assert not await async_db.user_exists("alice")
-        assert await async_db.get_metadata("user_create_pending:alice") is None
+        assert not await sub.device_svc.intents.operations("alice")
     finally:
         await close_subscription(sub)
 
 
 @pytest.mark.asyncio
-async def test_pending_registration_without_marker_is_recovered(
+async def test_pending_registration_device_intent_is_recovered(
     async_db: Database,
     tmp_path: Path,
 ) -> None:
-    panel = FakePanel(clients=[make_panel_client("alice", [1])])
+    panel = FakePanel(inbounds=[make_inbound(1)])
     sub = await make_subscription(async_db, tmp_path, [panel])
     try:
         await async_db.add_code("invite", "register")
@@ -480,7 +501,14 @@ async def test_pending_registration_without_marker_is_recovered(
             displayname="Alice",
             ext_username="alice",
             ext_password_hash="hash",
+            device_targets=await sub.device_svc.targets(),
         )
+        operations = await sub.device_svc.intents.operations("alice")
+        assert len(operations) == 1
+        assert operations[0].new is not None
+        credentials = operations[0].new
+        panel.clients.append(make_panel_client(credentials["panel_email"], [1], uuid=credentials["uuid"]))
+        await sub.device_svc.intents.phase(operations[0], "applying")
         await sub.start()
         assert panel.clients == []
         assert await async_db.pending_registrations() == []

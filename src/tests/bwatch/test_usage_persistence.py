@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
     from db.state import UsageBaselineKey, UsageBaselines
 
+__all__: list[str] = []
+
 
 @pytest.mark.asyncio
 async def test_usage_only_writes_changed_baselines(
@@ -35,6 +37,7 @@ async def test_usage_only_writes_changed_baselines(
     sub = await make_subscription(database)
     watch = BWatch(sub.res.cfg, database, sub, scheduled=False)
     totals = {"alice": 100, "bob": 200}
+    emails = {device["username"]: device["panel_email"] for device in await database.list_usage_devices()}
 
     async def traffic(
         whitelist: bool = False,
@@ -43,7 +46,7 @@ async def test_usage_only_writes_changed_baselines(
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": {name: BandwidthInfo(total, 0, total) for name, total in totals.items()}}
+        return {"panel": {emails[name]: BandwidthInfo(total, 0, total) for name, total in totals.items()}}
 
     monkeypatch.setattr(sub.bandwidth_svc, "panel_traffic", traffic)
     try:
@@ -52,11 +55,11 @@ async def test_usage_only_writes_changed_baselines(
             await conn.execute("CREATE TABLE baseline_writes (username TEXT NOT NULL)")
             await conn.execute(
                 "CREATE TRIGGER audit_baseline_update AFTER UPDATE ON usage_baselines "
-                "BEGIN INSERT INTO baseline_writes VALUES (NEW.username); END"
+                "BEGIN INSERT INTO baseline_writes SELECT username FROM users WHERE account_id = NEW.account_id; END"
             )
             await conn.execute(
                 "CREATE TRIGGER audit_baseline_insert AFTER INSERT ON usage_baselines "
-                "BEGIN INSERT INTO baseline_writes VALUES (NEW.username); END"
+                "BEGIN INSERT INTO baseline_writes SELECT username FROM users WHERE account_id = NEW.account_id; END"
             )
         await watch.bandwidth_check()
         totals["alice"] = 120
@@ -87,6 +90,7 @@ async def test_usage_commit_locks_only_users_with_deltas(
     sub = await make_subscription(database)
     watch = BWatch(sub.res.cfg, database, sub, scheduled=False)
     total = 100
+    emails = {device["username"]: device["panel_email"] for device in await database.list_usage_devices()}
 
     async def traffic(
         whitelist: bool = False,
@@ -95,7 +99,7 @@ async def test_usage_commit_locks_only_users_with_deltas(
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+        return {"panel": {emails["alice"]: BandwidthInfo(total, 0, total)}}
 
     monkeypatch.setattr(sub.bandwidth_svc, "panel_traffic", traffic)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -152,6 +156,7 @@ async def test_restart_counts_offline_traffic_once(tmp_path: Path) -> None:
     watch = BWatch(sub.res.cfg, db, sub, scheduled=False)
     restarted = BWatch(sub.res.cfg, db, sub, scheduled=True)
     total = 100
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -160,7 +165,7 @@ async def test_restart_counts_offline_traffic_once(tmp_path: Path) -> None:
         require_complete: bool = False,
         known: Mapping[str, str] | None = None,
     ) -> dict[str, dict[str, BandwidthInfo]]:
-        return {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+        return {"panel": {email: BandwidthInfo(total, 0, total)}}
 
     async def no_snapshots(now: float) -> None:
         return None
@@ -177,6 +182,7 @@ async def test_restart_counts_offline_traffic_once(tmp_path: Path) -> None:
             bw_limit_gb=1,
             wl_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await watch.is_first()
         await watch.start()
         await watch.bandwidth_check()
@@ -205,6 +211,7 @@ async def test_failed_startup_poll_retains_baseline_until_recovery(tmp_path: Pat
     restarted = BWatch(sub.res.cfg, db, sub, scheduled=True)
     total = 100
     offline = False
+    email = ""
 
     async def traffic(
         whitelist: bool = False,
@@ -215,7 +222,7 @@ async def test_failed_startup_poll_retains_baseline_until_recovery(tmp_path: Pat
     ) -> dict[str, dict[str, BandwidthInfo]]:
         if offline:
             raise PanelUnavailableError("panel offline") from None
-        return {"panel": {"alice": BandwidthInfo(total, 0, total)}}
+        return {"panel": {email: BandwidthInfo(total, 0, total)}}
 
     async def no_snapshots(now: float) -> None:
         return None
@@ -231,6 +238,7 @@ async def test_failed_startup_poll_retains_baseline_until_recovery(tmp_path: Pat
             displayname="Alice",
             bw_limit_gb=1,
         )
+        email = (await db.list_usage_devices())[0]["panel_email"]
         await watch.start()
         await watch.bandwidth_check()
         await watch.close()

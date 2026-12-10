@@ -49,8 +49,10 @@ class BandwidthService(BaseService):
         *,
         work: WorkClass = "foreground",
     ) -> BandwidthInfo:
-        """Sum the account's active slots, omitting missing or mismatched traffic.
+        """Sum the account's active slots from a complete panel sample.
 
+        Missing or mismatched client rows are omitted, but an unavailable panel
+        fails the read rather than presenting a partial total as authoritative.
         Identity is sampled after panel I/O, without taking a user mutation lock:
         callers may already hold that lock while gathering this read in child tasks.
         """
@@ -58,7 +60,10 @@ class BandwidthService(BaseService):
         await self.user_svc.user(username)
         devices = [d for d in await self.db.list_usage_devices() if d["username"] == username]
         values = await self.panel_traffic(
-            whitelist, work=work, known={d["panel_email"]: d["uuid"] for d in devices}
+            whitelist,
+            work=work,
+            require_complete=True,
+            known={d["panel_email"]: d["uuid"] for d in devices},
         )
         current = {
             (d["panel_email"], d["uuid"])

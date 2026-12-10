@@ -12,7 +12,11 @@ from errors import ConflictError, DatabaseError, DuplicateError
 
 from .common import ConnectionMixin
 from .device_intents import insert_first_device
-from .notification_episodes import clear_notification_episodes
+from .notification_episodes import (
+    clear_notification_episodes,
+    record_quota_exhaustion,
+    record_quota_recovery,
+)
 from .telegram import set_telegram_mapping
 
 USAGE_SWEEP_PREDICATE = (
@@ -265,13 +269,14 @@ class UsersMixin(ConnectionMixin):
                         (*updates.values(), username),
                     )
                     if previous is not None:
+                        current = None
+                        now = int(time.time())
                         if updates.keys() & {
                             "expires_at", "bw_limit_gb", "bw_used", "wl_limit_gb", "wl_used"
                         }:
                             # Publish derived state and its retry marker with the
                             # changed limits/usage. A crash before panel I/O must
                             # not leave old quota flags as a second authority.
-                            now = int(time.time())
                             await conn.execute(
                                 "UPDATE users SET "
                                 "enabled_time = (expires_at = 0 OR expires_at >= ?), "
@@ -285,6 +290,9 @@ class UsersMixin(ConnectionMixin):
                                 "INSERT OR REPLACE INTO app_metadata(key, value) VALUES (?, ?)",
                                 (f"user_sync_pending:{username}", "enabled"),
                             )
+                            current = await conn.row("SELECT * FROM users WHERE username = ?", (username,))
+                            if current is not None:
+                                await record_quota_recovery(conn, username, previous, current)
                         identity = "uuid" in updates and updates["uuid"] != previous["uuid"]
                         sides = {
                             side
@@ -307,6 +315,10 @@ class UsersMixin(ConnectionMixin):
                                 sides=sides,
                                 new_uuid=str(updates["uuid"]) if identity else None,
                             )
+                        if updates.keys() & {
+                            "expires_at", "bw_limit_gb", "bw_used", "wl_limit_gb", "wl_used"
+                        } and current is not None:
+                            await record_quota_exhaustion(conn, username, previous, current, now)
                 if "tgid" in fields:
                     telegram_id = fields["tgid"]
                     await set_telegram_mapping(

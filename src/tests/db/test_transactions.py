@@ -11,6 +11,7 @@ from api.application import create_api_application
 from custom_types import BandwidthInfo
 from db import Database
 from db.common import Connection
+from db.device_intents import DeviceIntentStore
 from errors import CodeError, DatabaseError, DuplicateError
 
 if TYPE_CHECKING:
@@ -21,6 +22,21 @@ if TYPE_CHECKING:
 
     from db.common import Parameters
     from db.state import UsageBaselines
+
+__all__: list[str] = []
+
+DEVICE_TARGETS = ('{"name":"panel","whitelist":false,"inbounds":[]}',)
+
+
+async def finish_registration(db: Database, username: str, *, rollback: bool) -> None:
+    store = DeviceIntentStore(db)
+    operations = await store.operations(username)
+    assert len(operations) == 1
+    operation = operations[0]
+    assert operation.kind == "account_create"
+    if rollback:
+        await store.phase(operation, "rollback")
+    await store.finish(operation)
 
 
 @pytest_asyncio.fixture
@@ -246,6 +262,7 @@ async def test_atomic_registration_race_and_refund(repository: Database) -> None
             displayname=name,
             ext_username=name,
             ext_password_hash="hash",
+            device_targets=DEVICE_TARGETS,
         )
 
     results = await asyncio.gather(register("alice"), register("bob"), return_exceptions=True)
@@ -253,11 +270,11 @@ async def test_atomic_registration_race_and_refund(repository: Database) -> None
     assert sum(isinstance(result, CodeError) for result in results) == 1
     winner = (await db.list_users())[0]
     assert await db.get_code("once") is None
-    await db.rollback_registration_sync(winner, (winner, "once", False))
+    await finish_registration(db, winner, rollback=True)
     assert await db.list_users() == []
     assert (await db.get_code("once")) is not None
     await register("carol")
-    await db.confirm_registration_sync("carol")
+    await finish_registration(db, "carol", rollback=False)
     assert await db.all_codes() == []
 
 
@@ -274,18 +291,20 @@ async def test_registration_rollback_rejects_stale_identity(repository: Database
         displayname="Alice",
         ext_username="alice",
         ext_password_hash="hash",
+        device_targets=DEVICE_TARGETS,
     )
     expected = ("first", "invite", False)
-    await db.rollback_registration_sync("alice", ("other", "invite", False))
-    await db.rollback_registration_sync("alice", ("first", "other", False))
-    await db.rollback_registration_sync("alice", ("first", "invite", True))
+    store = DeviceIntentStore(db)
+    operations = await store.operations("alice")
+    assert len(operations) == 1
+    old_operation = operations[0]
     assert await db.registration_identity("alice") == expected
     code = await db.get_code("invite")
     assert code is not None
     assert code["uses"] == 1
-    await db.confirm_registration_sync("alice")
+    await store.finish(old_operation)
     await db.set_metadata("uuid_reservation:target", "alice")
-    await db.rollback_registration_sync("alice", expected)
+    await store.finish(old_operation)
     assert await db.user_exists("alice")
     assert await db.get_metadata("uuid_reservation:target") == "alice"
     code = await db.get_code("invite")
@@ -302,8 +321,9 @@ async def test_registration_rollback_rejects_stale_identity(repository: Database
         displayname="Alice",
         ext_username="alice",
         ext_password_hash="hash",
+        device_targets=DEVICE_TARGETS,
     )
-    await db.rollback_registration_sync("alice", expected)
+    await store.finish(old_operation)
     assert await db.registration_identity("alice") == ("second", "invite", False)
     assert await db.get_code("invite") is None
     assert await db.get_metadata("uuid_reservation:target") == "alice"
@@ -329,11 +349,12 @@ async def test_shared_code_confirmation_preserves_pending_registration(
             displayname=name,
             ext_username=name,
             ext_password_hash="hash",
+            device_targets=DEVICE_TARGETS,
         )
 
     await asyncio.gather(register("alice"), register("bob"))
     assert await db.get_code("shared") is None
-    await db.confirm_registration_sync("alice")
+    await finish_registration(db, "alice", rollback=False)
     assert await db.pending_registrations() == ["bob"]
     assert await db.user_exists("alice")
     async with db.connection() as conn:
@@ -342,13 +363,13 @@ async def test_shared_code_confirmation_preserves_pending_registration(
         assert row["uses"] == 0
 
     if rollback_second:
-        await db.rollback_registration_sync("bob", ("bob", "shared", False))
+        await finish_registration(db, "bob", rollback=True)
         restored = await db.get_code("shared")
         assert restored is not None
         assert restored["uses"] == 1
         assert not await db.user_exists("bob")
     else:
-        await db.confirm_registration_sync("bob")
+        await finish_registration(db, "bob", rollback=False)
         assert await db.user_exists("bob")
         async with db.connection() as conn:
             assert await conn.row("SELECT 1 FROM codes WHERE code = ?", ("shared",)) is None
@@ -418,9 +439,9 @@ async def test_period_persists_usage_month_without_baselines(repository: Databas
 async def test_month_rollover_rolls_back_with_baselines(repository: Database) -> None:
     await create_user(repository)
     await repository.reset_monthly("2026-09", "2026-09-01")
-    user = await repository.get_user("alice")
-    assert user is not None
-    key = ("main", "panel", "alice", user["uuid"])
+    devices = await repository.list_usage_devices()
+    assert len(devices) == 1
+    key = ("main", "panel", "alice", devices[0]["uuid"])
     old: UsageBaselines = {key: BandwidthInfo(1, 2, 3)}
     await repository.increment_usages({"alice": (50, 60)}, baselines=old)
     await repository.mark_notification("legacy", 12)
