@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bwatch.watch import BWatch
+from db.device_intents import DeviceIntentStore
 from notify import Kind, Notifier
 from tests.support.subscriptions import close_subscription, make_subscription
 from tests.support.users import USER_UUID
@@ -119,7 +120,7 @@ async def test_bonus_clears_only_affected_warning_buckets(database: Database) ->
 
 
 @pytest.mark.asyncio
-async def test_uuid_change_retains_recovery_evidence_and_intent(database: Database) -> None:
+async def test_device_reset_retains_account_recovery_evidence_and_intent(database: Database) -> None:
     await database.create_user(
         username="alice",
         uuid=USER_UUID,
@@ -129,13 +130,17 @@ async def test_uuid_change_retains_recovery_evidence_and_intent(database: Databa
     )
     markers = {"alice:traffic_soon:80", "alice:traffic_exhausted:1"}
     await database.sync_notifications(set(), markers)
+    user = await database.get_user("alice")
+    assert user is not None
     await database.set_metadata(
         "user_notifications_pending:alice",
-        json.dumps({"uuid": USER_UUID, "notices": [{"kind": "RESTORED"}]}),
+        json.dumps({"account_id": user["account_id"], "notices": [{"kind": "RESTORED"}]}),
     )
-    new_uuid = "00000000-0000-4000-8000-000000000002"
-    await database.update_user("alice", uuid=new_uuid)
-    assert await database.notification_markers() == {"alice:traffic_exhausted:1"}
+    store = DeviceIntentStore(database)
+    device = (await database.list_usage_devices())[0]
+    await store.reserve_retirement("alice", device["id"], "reset", ('{"inbounds": []}',))
+    await store.finish((await store.operations("alice"))[0])
+    assert await database.notification_markers() == markers
     raw = await database.get_metadata("user_notifications_pending:alice")
     assert raw is not None
-    assert json.loads(raw) == {"uuid": new_uuid, "notices": [{"kind": "RESTORED"}]}
+    assert json.loads(raw) == {"account_id": user["account_id"], "notices": [{"kind": "RESTORED"}]}

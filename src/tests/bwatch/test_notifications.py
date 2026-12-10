@@ -90,7 +90,14 @@ async def test_transition_intent_survives_interruption_and_restart(
         if recover:
             await watch._quota("alice", recover=False)
             await watch.drain_notifications()
-            await db.update_user("alice", expiry_time=0, bw_used=0, wl_bw_used=0)
+            # Simulate changed quota inputs before the watcher observes them.
+            # The public update_user now commits reconciliation and its outbox
+            # atomically itself, so it cannot set up a pre-transition boundary.
+            async with db.transaction(immediate=True) as conn:
+                await conn.execute(
+                    "UPDATE users SET expires_at = 0, bw_used = 0, wl_used = 0 WHERE username = ?",
+                    ("alice",),
+                )
             send.reset_mock()
         before = await db.get_user("alice")
         markers = await db.notification_markers()

@@ -123,7 +123,7 @@ async def test_user_code_credentials_and_telegram_workflow(
     try:
         with pytest.raises(NotFoundError):
             await sub.business_svc.get_info("missing")
-        created = await sub.business_svc.add_new_user(
+        await sub.business_svc.add_new_user(
             "alice",
             "Alice",
             ext_username="alice-login",
@@ -146,13 +146,17 @@ async def test_user_code_credentials_and_telegram_workflow(
         assert (bonus.limit, bonus.wl_limit) == (13, 7)
         await sub.business_svc.update_params("alice", displayname="Alice 2", fingerprint="firefox")
         info = await sub.business_svc.get_info("alice")
-        assert info.link == f"https://example.test/sub?token={created.token}"
         assert (info.displayname, info.fingerprint) == ("Alice 2", "firefox")
+        assert not hasattr(info, "link")
+        assert not hasattr(info, "uuid")
+        assert not hasattr(info, "token")
         await sub.user_svc.set_auth_token("alice", "x" * 100)
-        reset = await sub.business_svc.reset_user("alice")
-        assert reset.uuid != created.uuid
-        assert reset.token != created.token
-        assert await sub.user_svc.auth_token_to_user("x" * 100) is None
+        _, devices = await sub.device_svc.list_devices("alice")
+        device_id = str(devices[0]["id"])
+        link = await sub.device_svc.get_link("alice", device_id)
+        await sub.device_svc.reset_device("alice", device_id)
+        assert await sub.device_svc.get_link("alice", device_id) != link
+        assert await sub.user_svc.auth_token_to_user("x" * 100) == "alice"
         await sub.business_svc.delete_user("alice")
         assert not await sub.user_svc.isuser("alice")
         assert sub.res.coordinator.lock_count == 0

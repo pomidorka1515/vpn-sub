@@ -493,6 +493,52 @@ to the config or fix `$schema`.
 
 ## Upgrades and migration
 
+### Device credentials (schema 11; breaking change)
+
+Plan this upgrade as a coordinated change to the service, API consumers, bots
+and panel state. It cannot identify installations that already share a URL.
+
+1. Before stopping the previous version, resolve pending registrations, user
+   mutations, UUID rollback/reservations, synchronization and notification work
+   using that version and its original panel configuration. Do not simply clear
+   a marker: an uncertain panel write may still require repair. Unavailable
+   panels and ambiguous identities must be resolved first.
+2. Stop the service and all writers. Take and verify a consistent SQLite backup
+   using the existing backup mechanism, and preserve the matching configuration,
+   previous binary and panel-state backups. Protect these backups as credentials.
+   Record which panel URLs, roles and inbounds belong to this deployment.
+3. Upgrade the service and frontend together. On startup the transactional
+   schema upgrade creates one ordinary slot for each existing account with its
+   exact old token, UUID and panel email, and sets its limit to one. It does not
+   rotate credentials or write to panels during backfill. Existing URLs and
+   downloaded configurations remain valid subject to account restrictions and
+   the immediately enabled heuristic. If preflight refuses the upgrade, leave
+   the database intact, return to the previous version with its original panel
+   configuration, finish recovery, and retry. Never delete recovery markers to
+   force an upgrade.
+4. Update integrations to list devices and select an ID explicitly; account-wide
+   subscription reset, link and QR actions no longer select a hidden primary
+   slot. See the [public](docs/API.md#devices-and-security) and
+   [admin](docs/API_ADMIN.md#devices-and-security) API contracts. Telegram and
+   Discord device actions likewise require selection; password reset remains a
+   separate operation. Check scoped [permissions](docs/PERMISSIONS.md).
+5. Before users move shared installations, assess the false-ban risk and policy
+   settings above, communicate the change, increase individual limits where
+   appropriate, and have users create and import separate slots. Monitor detection
+   health and pending panel reconciliation; a healthy-looking response is not
+   live-panel validation. No slots are created automatically from IPs or fetches.
+
+**Rollback:** stop all writers and retain a separate protected copy of the
+post-upgrade database and configuration for investigation. An older binary
+cannot open schema 11; do not point it at that database. Restoring the pre-upgrade
+backup also discards subsequent account changes, device mutations, usage, bans
+and other state, while panel writes and distributed credentials may already have
+changed independently. Before returning to service, explicitly reconcile panel
+identities and access against the restored state, revoke or replace credentials
+issued after the backup as appropriate, and communicate the data loss and
+credential changes to affected users. A database restore alone is not a safe
+rollback of external panel state or already-distributed configurations.
+
 ### Permission-scoped administrators (minor release)
 
 Existing `api_admin_ui_auth` and `api_token` continue to work unchanged as the

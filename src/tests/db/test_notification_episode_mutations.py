@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
 
 from db import Database
+from db.device_intents import DeviceIntentStore
 from db.state import _USER_NOTIFICATION_MARKERS_SQL
-from errors import DatabaseError
+from errors import ConflictError, DatabaseError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -25,13 +27,14 @@ async def db(tmp_path: Path) -> AsyncGenerator[Database]:
         await database.close()
 
 
-async def create_user(db: Database) -> None:
+async def create_user(db: Database, *, targets: tuple[str, ...] = ()) -> None:
     await db.create_user(
         username="alice",
         uuid="original",
         token="token",
         fingerprint="chrome",
         displayname="Alice",
+        device_targets=targets,
     )
 
 
@@ -78,30 +81,38 @@ async def test_creation_rollbacks_clear_only_deleted_identity(
             displayname="Alice",
             ext_username="alice",
             ext_password_hash="hash",
+            device_targets=("{}",),
         )
     else:
-        await create_user(db)
+        await create_user(db, targets=("{}",))
 
     markers = {"alice:traffic_soon:80", "alice:restored", "alice2:traffic_soon:80"}
-    intent = json.dumps({"uuid": "original", "notices": [{"kind": "RESTORED"}]})
+    user = await db.get_user("alice")
+    assert user is not None
+    intent = json.dumps({"account_id": user["account_id"], "notices": [{"kind": "RESTORED"}]})
     await db.sync_notifications(set(), markers)
     await db.set_metadata("user_notifications_pending:alice", intent)
 
-    if registration:
-        await db.rollback_registration_sync("alice", ("stale", "invite", False))
-    else:
-        with pytest.raises(DatabaseError, match="identity changed"):
-            await db.rollback_created_user("alice", "stale")
+    store = DeviceIntentStore(db)
+    operation = (await store.operations("alice"))[0]
+    await store.phase(operation, "rollback")
+    with pytest.raises(ConflictError, match="owner changed"):
+        await store.finish(replace(operation, account_id="stale"))
     assert await db.notification_markers() == markers
     assert await db.get_metadata("user_notifications_pending:alice") == intent
-
     if registration:
-        await db.rollback_registration_sync("alice", ("original", "invite", False))
-    else:
-        await db.rollback_created_user("alice", "original")
+        assert await db.get_code("invite") is None
+
+    await store.finish(operation)
     assert not await db.user_exists("alice")
     assert await db.notification_markers() == {"alice2:traffic_soon:80"}
     assert await db.get_metadata("user_notifications_pending:alice") is None
+    if registration:
+        code = await db.get_code("invite")
+        assert code is not None
+        assert code["uses"] == 1
+        await store.finish(operation)
+        assert await db.get_code("invite") == code
 
 
 @pytest.mark.asyncio
@@ -184,9 +195,9 @@ async def test_translated_user_fields_clear_only_affected_threshold(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reserved", [False, True])
-async def test_uuid_rotation_retains_recovery_intent_with_new_identity(
-    db: Database, reserved: bool
+@pytest.mark.parametrize("second_slot", [False, True])
+async def test_device_rotation_retains_account_notification_intent(
+    db: Database, second_slot: bool
 ) -> None:
     await create_user(db)
     markers = {
@@ -198,18 +209,25 @@ async def test_uuid_rotation_retains_recovery_intent_with_new_identity(
     }
     await db.sync_notifications(set(), markers)
     notices = [{"kind": "TRAFFIC_SOON"}, {"kind": "RESTORED"}]
+    user = await db.get_user("alice")
+    assert user is not None
     await db.set_metadata(
-        "user_notifications_pending:alice", json.dumps({"uuid": "original", "notices": notices})
+        "user_notifications_pending:alice",
+        json.dumps({"account_id": user["account_id"], "notices": notices}),
     )
-    if reserved:
-        await db.reserve_uuid("alice", "original", "replacement", "marker")
-        await db.finalize_uuid("alice", "original", "replacement")
-    else:
-        await db.set_user("alice", userid="replacement")
-    assert await db.notification_markers() == {"alice:traffic_exhausted:1", "alice:restored"}
+    store = DeviceIntentStore(db)
+    device_id = (await db.list_usage_devices())[0]["id"]
+    if second_slot:
+        async with db.transaction(immediate=True) as conn:
+            await conn.execute("UPDATE users SET device_limit = 2 WHERE username = ?", ("alice",))
+        _, device_id = await store.reserve_create("alice", "Phone", ('{"inbounds": []}',))
+        await store.finish((await store.operations("alice"))[0])
+    await store.reserve_retirement("alice", device_id, "reset", ('{"inbounds": []}',))
+    await store.finish((await store.operations("alice"))[0])
+    assert await db.notification_markers() == markers
     pending = await db.get_metadata("user_notifications_pending:alice")
     assert pending is not None
-    assert json.loads(pending) == {"uuid": "replacement", "notices": [{"kind": "RESTORED"}]}
+    assert json.loads(pending) == {"account_id": user["account_id"], "notices": notices}
 
 
 @pytest.mark.asyncio
@@ -245,9 +263,10 @@ async def test_episode_cleanup_failure_rolls_back_mutation(db: Database, mutatio
             displayname="Alice",
             ext_username="alice",
             ext_password_hash="hash",
+            device_targets=("{}",),
         )
     else:
-        await create_user(db)
+        await create_user(db, targets=("{}",) if mutation == "creation" else ())
     await db.increment_usage("alice", regular=10)
     marker = "alice:traffic_soon:80"
     await db.sync_notifications(set(), {marker})
@@ -258,10 +277,11 @@ async def test_episode_cleanup_failure_rolls_back_mutation(db: Database, mutatio
         )
 
     async def mutate() -> None:
-        if mutation == "creation":
-            await db.rollback_created_user("alice", "original")
-        elif mutation == "registration":
-            await db.rollback_registration_sync("alice", ("original", "invite", False))
+        if mutation in {"creation", "registration"}:
+            store = DeviceIntentStore(db)
+            operation = (await store.operations("alice"))[0]
+            await store.phase(operation, "rollback")
+            await store.finish(operation)
         else:
             await db.increment_usage("alice", regular=-5)
 

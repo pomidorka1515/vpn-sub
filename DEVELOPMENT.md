@@ -216,6 +216,13 @@ unknown; a failed metadata write does not prevent subscription delivery.
 
 ### Bot device workflows and policy delivery
 
+Account information and traffic views use credential-free `AccountInfo`; they
+aggregate the owner's active slots and never choose a primary credential. The
+same account-info service supports public and admin Telegram/Discord views.
+Device URLs and QR codes must instead use an explicit authorized slot action.
+The operator upgrade and rollback procedure is in
+[README.md](README.md#device-credentials-schema-11-breaking-change).
+
 `src/bots/devices.py` owns the shared Telegram/Discord device workflow. Bots
 resolve public ownership or their trusted admin whitelist at every callback and
 text/modal continuation, then call `DeviceService`; there is no primary-slot

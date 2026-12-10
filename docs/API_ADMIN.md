@@ -298,6 +298,13 @@ Links and QR responses use `Cache-Control: no-store`.
 
 The old `/api/user/reset` route and credentials in `/api/user/info` are removed.
 Select a device explicitly to reset or reveal its link.
+For example, call `GET /api/user/devices?user=alice`, choose an ID from
+`obj.devices`, then send `POST /api/user/devices/reset` with
+`{"user":"alice","device":"DEVICE_ID"}`. Reveal the replacement only when
+needed with `GET /api/user/devices/link?user=alice&device=DEVICE_ID`; list and
+link are independently permissioned. Do not infer a primary slot from list
+order or log the returned URL. Existing `user.reset` grants do not authorize
+device reset. See [permissions](PERMISSIONS.md) before updating scoped clients.
   
 ---  
   

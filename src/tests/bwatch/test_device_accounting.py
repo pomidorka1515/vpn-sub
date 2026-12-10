@@ -77,6 +77,18 @@ async def test_multiple_slots_panels_account_totals_and_no_inbound_duplicates(
     assert (await sub.bandwidth_svc.bandwidth("alice")).total == 600
     assert (await sub.bandwidth_svc.all_traffic())["alice"].total == 600
     assert (await sub.bandwidth_svc.all_traffic(whitelist=True))["alice"].total == 600
+    await sub.telegram_svc.set_telegram_user(42, "alice")
+    for info in (
+        await sub.business_svc.get_info("alice"),
+        await sub.telegram_svc.get_info_telegram(42),
+    ):
+        assert info.bandwidth.total.total == 600
+        assert info.bandwidth.wl_total.total == 600
+        assert info.bandwidth.monthly == 600
+        assert info.bandwidth.wl_monthly == 600
+        assert not hasattr(info, "token")
+        assert not hasattr(info, "uuid")
+        assert not hasattr(info, "link")
     for device in devices:
         assert (
             await sub.bandwidth_svc.subscription_bandwidth(device["panel_email"], device["uuid"])

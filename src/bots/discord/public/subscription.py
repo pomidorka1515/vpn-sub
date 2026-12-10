@@ -9,7 +9,7 @@ from util import fmt_bytes, fmt_timestamp
 if TYPE_CHECKING:
     import discord
 
-    from custom_types import UserInfo
+    from custom_types import AccountInfo
 
 __all__ = ["PublicSubscriptionMixin"]
 
@@ -21,7 +21,7 @@ class PublicSubscriptionMixin(PublicFeatureMixin):
             return f"*{unlimited}*"
         return f"{fmt_bytes(used)} / {limit} GB"
 
-    def _info_text(self, lang: str, obj: UserInfo) -> str | None:
+    def _info_text(self, lang: str, obj: AccountInfo) -> str | None:
         t = self.TEXTS[lang]
         template = t.get("info_text")
         if not template:

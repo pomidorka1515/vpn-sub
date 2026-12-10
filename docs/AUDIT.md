@@ -89,9 +89,10 @@ margin before 24 hours. Shutdown clears the store; restart starts empty. It is
 not persisted or included in object representations. Consumers must apply their
 own shorter freshness rules; a retention limit is not evidence of fresh activity.
 This does not control 3x-ui's own storage. A stopped/suspended process cannot run
-cleanup until resumed. The detector and notification transports are implemented
-in their own plan steps and must use these tested boundaries; these hooks do
-not imply that detection is already running.
+cleanup until resumed. The current detector instead handles raw addresses as
+bounded transient poll inputs; it does not persist them in this observation
+store. Detection health remains heuristic and independent of notification
+delivery and panel reconciliation; see the [operator policy](../README.md#device-slots-and-source-only-anti-sharing).
 
 ---
   

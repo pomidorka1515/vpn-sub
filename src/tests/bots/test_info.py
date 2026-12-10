@@ -7,9 +7,11 @@ import pytest
 
 from bots.telegram.public.subscription import PublicSubscriptionMixin
 from custom_types import UserInfo, UserInfoBandwidth, UserInfoBandwidthTotal
+from tests.support.subscriptions import close_subscription, make_subscription
 from tests.support.telegram import subscription_mock, telegram_mock
 
 if TYPE_CHECKING:
+    from db import Database
     from tests.support.contracts import UserInfoOverrides
 
 INFO_TEXTS = {
@@ -152,3 +154,30 @@ async def test_russian_info_matches_english_layout(
     assert "WL в этом месяце: 0 B / 5 GB" in text
     assert "Отпечаток: <code>edge</code>" in text
     assert "⏳ <b>Осталось времени:</b> Навсегда" in text
+
+
+@pytest.mark.asyncio
+async def test_public_info_uses_real_credential_free_account_service(
+    info_mixin: tuple[PublicSubscriptionMixin, MagicMock, MagicMock],
+    database: Database,
+) -> None:
+    mixin, telegram, _mock_subscription = info_mixin
+    subscription = await make_subscription(database)
+    try:
+        await subscription.business_svc.add_new_user("alice", "Alice")
+        await subscription.telegram_svc.set_telegram_user(42, "alice")
+        await subscription.device_svc.set_device_limit("alice", 2)
+        await subscription.device_svc.create_device("alice", "Phone")
+        _, devices = await subscription.device_svc.list_devices("alice")
+        links = [
+            await subscription.device_svc.get_link("alice", str(device["id"]))
+            for device in devices
+        ]
+        mixin.sub = subscription
+        await mixin.send_info(7, 42, "en")
+        text = telegram.send_message.call_args.args[1]
+        assert "Alice" in text
+        assert all(link not in text for link in links)
+        assert "token=" not in text
+    finally:
+        await close_subscription(subscription)

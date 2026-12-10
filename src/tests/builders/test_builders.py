@@ -25,6 +25,7 @@ from custom_types import BandwidthInfo
 from db import Database
 from tests.db.test_device_migration import make_legacy
 from tests.support.config import config_mock, language_config, subscription_config
+from tests.support.panels import FakePanel, make_inbound, make_panel_client
 from tests.support.subscriptions import close_subscription, make_subscription
 
 if TYPE_CHECKING:
@@ -916,6 +917,80 @@ async def test_migrated_url_emits_original_uuid_in_real_formats(
                 assert len(actual) == 2
                 assert all(f"{uuid}@" in link for link in actual)
                 assert any("wl.example" in link for link in actual)
+    finally:
+        await close_subscription(sub)
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_migrated_subscription_reset_reconciles_panels_and_invalidates_cached_url(
+    db_path: Path,
+) -> None:
+    make_legacy(db_path)
+    token = "legacy-token-" + "x" * 32
+    uuid = "7d494a34-6400-4bdf-b248-b6ce435f6635"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE users SET token = ?, uuid = ?, enabled = 1, enabled_time = 1, "
+            "enabled_wl = 1, admin_disabled = 0, expires_at = 0",
+            (token, uuid),
+        )
+        conn.execute("UPDATE usage_baselines SET uuid = ?", (uuid,))
+    db = Database(path=db_path, start_backup=False)
+    await db.start()
+    cfg = _link_config()
+    main = FakePanel(
+        name="main",
+        inbounds=[make_inbound(1)],
+        clients=[make_panel_client("alice", [1], uuid=uuid)],
+    )
+    whitelist = FakePanel(
+        name="whitelist",
+        inbounds=[make_inbound(2)],
+        clients=[make_panel_client("alice", [2], uuid=uuid)],
+    )
+    sub = await make_subscription(
+        db,
+        panels=[main],
+        whitelist_panel=whitelist,
+        lang_cfg=config_mock(_lang()),
+        profiles=cfg["profiles"],
+        nodes=cfg["nodes"],
+    )
+    try:
+        limit, devices = await sub.device_svc.list_devices("alice")
+        assert limit == 1
+        device_id = str(devices[0]["id"])
+        await db.set_auth_token("alice", "web-session")
+        async with Quart(__name__).app_context():
+            response, status = await get_subscription(
+                sub, token=token, lang="en", ua="client", force_json=""
+            )
+            assert status == 200
+            assert uuid in base64.b64decode(await response.get_data(as_text=True)).decode()
+            await sub.device_svc.reset_device("alice", device_id)
+            response, status = await get_subscription(
+                sub, token=token, lang="en", ua="client", force_json=""
+            )
+            assert status == 401
+            assert uuid not in await response.get_data(as_text=True)
+            async with db.connection() as conn:
+                row = await conn.row("SELECT token, uuid FROM devices WHERE id = ?", (device_id,))
+            assert row is not None
+            new_token, new_uuid = str(row[0]), str(row[1])
+            assert new_token != token
+            assert new_uuid != uuid
+            response, status = await get_subscription(
+                sub, token=new_token, lang="en", ua="client", force_json=""
+            )
+            assert status == 200
+            decoded = base64.b64decode(await response.get_data(as_text=True)).decode()
+            assert new_uuid in decoded
+            assert uuid not in decoded
+        assert all(panel.clients[0].uuid == new_uuid for panel in (main, whitelist))
+        user = await db.get_user("alice")
+        assert user is not None
+        assert user["auth_token"] == "web-session"
     finally:
         await close_subscription(sub)
         await db.close()

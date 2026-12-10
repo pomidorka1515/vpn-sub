@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from config import JsonValue
-    from custom_types import UserInfo
     from session.client import XUiSession
 
     from ...common import SharedCoreResources
@@ -100,9 +99,9 @@ class BusinessUserBase(BaseService):
         for panel in self.panels:
             await self.panel_svc.invalidate_inbounds(panel)
 
-    async def get_info(self, username: str, pretty: bool = False) -> UserInfo:
-        del username, pretty
-        raise ConflictError("Account credentials require explicit device selection") from None
+    async def get_info(self, username: str, pretty: bool = False) -> AccountInfo:
+        """Return account information without implicitly selecting a credential."""
+        return await self.get_account_info(username, pretty=pretty)
 
     async def get_account_info(self, username: str, pretty: bool = False) -> AccountInfo:
         """Return usage in bytes, or decimal MB when pretty; limits remain in GB."""

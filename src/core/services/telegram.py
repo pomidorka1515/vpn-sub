@@ -7,7 +7,7 @@ from errors import NotFoundError
 from ..common import BaseService
 
 if TYPE_CHECKING:
-    from custom_types import ApplyBonusCodeObject, UserInfo
+    from custom_types import AccountInfo, ApplyBonusCodeObject
 
     from ..common import SharedCoreResources
     from .code import CodeService
@@ -35,7 +35,7 @@ class TelegramService(BaseService):
     async def set_telegram_language(self, tgid: int | str, language: str) -> None:
         await self.db.set_telegram_language(tgid, language)
 
-    async def get_info_telegram(self, tgid: int) -> UserInfo:
+    async def get_info_telegram(self, tgid: int) -> AccountInfo:
         username = await self.db.tgid_to_user(tgid)
         if username is None:
             raise NotFoundError("Unknown Telegram user") from None

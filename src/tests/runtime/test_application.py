@@ -827,9 +827,18 @@ async def test_untrusted_peer_cannot_spoof_forwarded_headers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_access_logging_redacts_tokens(caplog: pytest.LogCaptureFixture) -> None:
+async def test_access_logging_redacts_tokens(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import logging
 
+    from api import middleware
+
+    # Middleware is constructed lazily and sets its threshold from this
+    # independent HTTP setting on the first request. Use a dedicated logger so
+    # other tests replacing the process-wide HTTP logger cannot retain its cache.
+    monkeypatch.setenv("LOGLEVEL_HTTP", "TRACE")
+    monkeypatch.setattr(middleware, "log", logging.getLogger("test.http.redaction"))
     app = create_api_application(proxy_hops=0)
 
     @app.route("/sub")
@@ -840,7 +849,7 @@ async def test_access_logging_redacts_tokens(caplog: pytest.LogCaptureFixture) -
     async def polling() -> str:
         return "ok"
 
-    with caplog.at_level(5, logger="HTTP"):
+    with caplog.at_level(5, logger="test.http.redaction"):
         await app.test_client().get(
             "/sub?token=secret&password=hidden",
             headers={"User-Agent": "Happ/1 agentsecret"},
@@ -855,7 +864,7 @@ async def test_access_logging_redacts_tokens(caplog: pytest.LogCaptureFixture) -
     assert "hidden" not in caplog.text
     assert "203.0.113" not in caplog.text
     assert "private-" not in caplog.text
-    records = [record for record in caplog.records if record.name == "HTTP"]
+    records = [record for record in caplog.records if record.name == "test.http.redaction"]
     assert records[0].levelno == logging.DEBUG
     assert '/<redacted> HTTP/1.1" \x1b[32m200\x1b[0m 2b "-"' in records[0].getMessage()
     assert records[1].levelno == 5

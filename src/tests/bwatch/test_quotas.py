@@ -114,11 +114,19 @@ async def test_quota_check_retries_failed_disable_without_terminal_notice(
             token="a" * 40,
             fingerprint="chrome",
             displayname="Alice",
-            expires_at=int(time.time()) - 1 if expired else 0,
+            expires_at=0,
             bw_limit_gb=1 if exhausted else 0,
             wl_limit_gb=1 if wl_exhausted else 0,
         )
         await sub.business_svc.add_users("alice")
+        if expired:
+            # Simulate expiry after provisioning, not an already-expired account:
+            # new device clients are now correctly provisioned disabled.
+            async with db.transaction(immediate=True) as conn:
+                await conn.execute(
+                    "UPDATE users SET expires_at = ? WHERE username = ?",
+                    (int(time.time()) - 1, "alice"),
+                )
         await db.increment_usage(
             "alice",
             regular=10**9 if exhausted else 0,

@@ -281,6 +281,17 @@ If a mutation commits but its audit write fails, HTTP 202 returns
 
 The old `/reset` and `/qr` endpoints and credential fields in `/stats` and
 `/updates` are removed. List devices, then select an ID explicitly.
+
+For example, after authentication, `GET /devices` returns IDs in
+`obj.devices`. To replace a formerly account-wide reset, send
+`POST /devices/reset` with `{"device":"DEVICE_ID"}`; then explicitly fetch
+`GET /devices/link?device=DEVICE_ID` to obtain the new URL, or
+`GET /devices/qr?device=DEVICE_ID` for its QR code. These paths are relative to
+the public API root above. Never infer a device ID from list order, store the
+link in a shared log, or retry a response marked `committed`. Registration and
+ordinary stats/list responses do not reveal a subscription credential. Existing
+deployed URLs remain valid through migration until their slot is reset/deleted
+or account restrictions apply. Web-password reset is independent of slot reset.
   
 ---  
   
