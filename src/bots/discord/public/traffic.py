@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 import discord
 
 from bots.discord.composition import PublicFeatureMixin
+from bots.presentation import presentation_template
 from chart import bandwidth_chart
 from util import fmt_bytes, format_usage, truncate_utf8
 
@@ -92,7 +93,7 @@ class PublicTrafficMixin(PublicFeatureMixin):
                     bandwidth.wl_limit,
                     t.get("unlimited", "Unlimited"),
                 )
-                text = t.get("chart_text", "").format(
+                text = presentation_template(t, "chart_text", obj.show_whitelist).format(
                     days=days,
                     upload=fmt_bytes(total.upload),
                     download=fmt_bytes(total.download),
@@ -112,6 +113,7 @@ class PublicTrafficMixin(PublicFeatureMixin):
                     snapshots,
                     label=obj.displayname,
                     lang=chart_lang,
+                    show_whitelist=obj.show_whitelist,
                 )
                 file: discord.File | None = None
                 if image is not None:

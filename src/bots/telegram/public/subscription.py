@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from bots.presentation import presentation_template
 from util import fmt_bytes, fmt_timestamp
 
 from ..composition import PublicFeatureMixin
@@ -28,7 +29,7 @@ class PublicSubscriptionMixin(PublicFeatureMixin):
         else:
             time_str = t["lifetime"]
         bw = info.bandwidth
-        text = t["info_text"].format(
+        text = presentation_template(t, "info_text", info.show_whitelist).format(
             username=info.displayname,
             status="🟢" if info.enabled else "🔴",
             wl_status="🟢" if info.wl_enabled else "🔴",

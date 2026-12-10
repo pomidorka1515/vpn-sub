@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
     from custom_types import BandwidthSnapshot
 
+__all__ = ["bandwidth_chart"]
+
 
 def bandwidth_chart(
     snapshots: list[BandwidthSnapshot],
@@ -39,6 +41,7 @@ def bandwidth_chart(
     label: str | None = None,
     lang: Mapping[str, str],
     bar_width: float | None = None,
+    show_whitelist: bool = True,
 ) -> io.BytesIO | None:
     """Render two stacked bar charts (regular + whitelist) into a single PNG.
 
@@ -67,6 +70,8 @@ def bandwidth_chart(
     wl_down = [s.wl_down for s in snaps]
 
     width, height = BW_SIZE
+    if not show_whitelist:
+        height -= 430
     height += 110 + 24 * len(snaps)
     image = Image.new("RGB", (width, height), BG)
     draw = ImageDraw.Draw(image)
@@ -90,10 +95,11 @@ def bandwidth_chart(
 
     legend = (lang["download"], lang["upload"])
     margin_l, margin_r = 110, 36
-    panels = (
+    panels = [
         (lang["regular_traffic"], reg_down, reg_up, REG_DOWN, REG_UP, 130, 500),
-        (lang["whitelist_traffic"], wl_down, wl_up, WL_DOWN, WL_UP, 580, 930),
-    )
+    ]
+    if show_whitelist:
+        panels.append((lang["whitelist_traffic"], wl_down, wl_up, WL_DOWN, WL_UP, 580, 930))
     for title, bottoms, tops, bottom_color, top_color, top, bottom in panels:
         empty = lang["no_data"] if not any(bottoms) and not any(tops) else None
         draw_stacked(
@@ -114,10 +120,12 @@ def bandwidth_chart(
     notes = (
         "UTC intervals: height = total bytes, width = elapsed time (not a rate).",
         "Brackets = known coverage; ? / blank spans = unknown coverage, not zero. End-filtered samples; not an exact rolling total.",
-        "Interval [start, end]                                          Duration / type                 Regular / whitelist totals",
+        "Interval [start, end]                                          Duration / type                 "
+        + ("Regular / whitelist totals" if show_whitelist else "Traffic totals"),
     )
+    notes_y = 978 if show_whitelist else 548
     for i, note in enumerate(notes):
-        draw_text(draw, (40, 978 + i * 24), note, font=fonts["tick"], fill=TEXT_DIM)
+        draw_text(draw, (40, notes_y + i * 24), note, font=fonts["tick"], fill=TEXT_DIM)
     for i, (snap, (start, end)) in enumerate(zip(snaps, intervals, strict=True)):
         if start is None:
             duration = "unknown"
@@ -127,7 +135,9 @@ def bandwidth_chart(
             duration = f"{seconds // 3600}h {seconds % 3600 // 60}m {seconds % 60}s / {kind}"
         text = (
             f"{stamp(start) if start is not None else '?'} → {stamp(end)}"
-            f"     {duration}     {fmt_bytes(snap.up + snap.down)} / {fmt_bytes(snap.wl_up + snap.wl_down)}"
+            f"     {duration}     {fmt_bytes(snap.up + snap.down)}"
         )
-        draw_text(draw, (40, 1054 + i * 24), text, font=fonts["tick"], fill=TEXT)
+        if show_whitelist:
+            text += f" / {fmt_bytes(snap.wl_up + snap.wl_down)}"
+        draw_text(draw, (40, notes_y + 76 + i * 24), text, font=fonts["tick"], fill=TEXT)
     return save(image)

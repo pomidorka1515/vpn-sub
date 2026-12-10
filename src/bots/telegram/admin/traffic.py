@@ -89,9 +89,10 @@ class AdminTrafficMixin(AdminFeatureMixin):
 ├ Upload: {upload_fmt}
 ├ Download: {download_fmt}
 ├ Использовано: {used_str} / {limit_str}
-└ Процент: {percent_str}
+└ Процент: {percent_str}"""
 
-<b>WL трафик:</b>
+            if info.show_whitelist:
+                text += f"""\n\n<b>WL трафик:</b>
 ├ Upload: {wl_upload_fmt}
 ├ Download: {wl_download_fmt}
 ├ Использовано: {wl_used_str} / {wl_limit_str}
@@ -104,6 +105,7 @@ class AdminTrafficMixin(AdminFeatureMixin):
                 snapshots,
                 label=info.displayname,
                 lang=language["chart"]["ru"],
+                show_whitelist=info.show_whitelist,
             )
             if chart_img is not None:
                 await self.bot.send_photo(

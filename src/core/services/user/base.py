@@ -112,6 +112,9 @@ class BusinessUserBase(BaseService):
             self.bandwidth_svc.bandwidth(username, whitelist=True),
             self.panel_svc.is_online(username),
         )
+        show_whitelist = await self.bandwidth_svc.show_whitelist(
+            username, used=user["wl_used"], live=wl,
+        )
         if pretty:
             bw, wl = bw.format_all_mb(), wl.format_all_mb()
         return AccountInfo(
@@ -121,6 +124,7 @@ class BusinessUserBase(BaseService):
             wl_enabled=bool(user["enabled_wl"]),
             time=user["expires_at"],
             online=online,
+            show_whitelist=show_whitelist,
             bandwidth=UserInfoBandwidth(
                 total=UserInfoBandwidthTotal(
                     upload=bw.upload,

@@ -516,6 +516,26 @@ class StateMixin(ConnectionMixin):
                         (baselines,),
                     )
 
+    async def whitelist_history_users(self, usernames: Collection[str]) -> set[str]:
+        """Find retained nonzero whitelist history, independent of the chart range."""
+        if not usernames:
+            return set()
+        names = list(set(usernames))
+        found: set[str] = set()
+        async with self.connection() as conn:
+            for offset in range(0, len(names), 500):
+                batch = names[offset:offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                found.update(
+                    str(row["username"])
+                    for row in await conn.rows(
+                        f"SELECT DISTINCT username FROM bandwidth_snapshots WHERE username IN ({placeholders}) "
+                        "AND (wl_up > 0 OR wl_down > 0)",
+                        batch,
+                    )
+                )
+        return found
+
     async def get_bandwidth_snapshots(
         self,
         username: str,

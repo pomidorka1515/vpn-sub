@@ -606,6 +606,7 @@ async def test_public_chart_submission_and_render(
 
     info = SimpleNamespace(
         displayname="Alice",
+        show_whitelist=True,
         bandwidth=SimpleNamespace(
             total=SimpleNamespace(upload=0, download=0),
             wl_total=SimpleNamespace(upload=0, download=0),

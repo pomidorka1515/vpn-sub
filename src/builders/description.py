@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from config import LangConfig
     from custom_types import BandwidthInfo
 
+__all__ = ["build_description"]
+
 
 def build_description(
     lang_cfg: LangConfig,
@@ -24,6 +26,7 @@ def build_description(
     bw_used: int,
     wl_limit: int,
     wl_used: int,
+    show_whitelist: bool = True,
 ) -> str:
     descTable: dict[str, str] = lang_cfg["description"][lang]
 
@@ -55,7 +58,7 @@ def build_description(
         else:
             desc = format(desc, slot_bw="")
 
-        if wl_limit != 0:
+        if show_whitelist and wl_limit != 0:
             if wl_used >= wl_limit * 10**9:
                 wl_bw_str = descTable["wl_bw_exceeded"]
             else:

@@ -499,6 +499,7 @@ class AccountInfo:
     time: int
     online: bool
     bandwidth: UserInfoBandwidth
+    show_whitelist: bool = True
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -513,6 +514,7 @@ class UserInfo:
     time: int
     online: bool
     bandwidth: UserInfoBandwidth
+    show_whitelist: bool = True
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

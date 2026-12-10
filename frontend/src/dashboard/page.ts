@@ -130,6 +130,9 @@ export function initDashboard(doc: Document = document, win: Window = window): (
   }
 
   function renderStats(s: Stats) {
+    doc.querySelectorAll<HTMLElement>('[data-whitelist]').forEach((node) => {
+      node.hidden = s.show_whitelist === false;
+    });
     const dot = el('statusDot');
     const stxt = el('statusText');
     if (s.online) {
@@ -163,7 +166,7 @@ export function initDashboard(doc: Document = document, win: Window = window): (
     } else {
       enEl.textContent = t('active');
       enEl.style.color = 'var(--green)';
-      if (s.wl_enabled) enEl.textContent += t('wl_suffix');
+      if (s.show_whitelist !== false && s.wl_enabled) enEl.textContent += t('wl_suffix');
     }
 
     const bw = s.bandwidth;
@@ -248,7 +251,8 @@ export function initDashboard(doc: Document = document, win: Window = window): (
         const parts: string[] = [];
         if (typeof o['days'] === 'number' && o['days']) parts.push('+' + String(o['days']) + ' ' + t('days'));
         if (typeof o['gb'] === 'number' && o['gb']) parts.push('+' + String(o['gb']) + ' ' + t('gb_unit'));
-        if (typeof o['wl_gb'] === 'number' && o['wl_gb']) parts.push('+' + String(o['wl_gb']) + ' ' + t('gb_wl'));
+        if (currentStats?.show_whitelist !== false && typeof o['wl_gb'] === 'number' && o['wl_gb'])
+          parts.push('+' + String(o['wl_gb']) + ' ' + t('gb_wl'));
         if (o['perma']) parts.push(t('bonus_reusable'));
         msg.textContent = parts.join(', ') || t('ok');
         msg.className = 'bonus-msg ok';

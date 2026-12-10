@@ -10,6 +10,7 @@ from app_runtime.tasks import TaskRegistry
 from custom_types import AccountInfo, UserInfoBandwidth, UserInfoBandwidthTotal
 from errors import PanelUnavailableError
 from util import compare
+from whitelist import whitelist_configured
 
 from ..common import BaseService
 
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 
 UPDATE_INTERVAL = 2
 
+__all__ = ["UPDATE_INTERVAL", "UpdateService", "UpdateSnapshot"]
+
 
 @dataclass(frozen=True, slots=True)
 class UpdateSnapshot:
@@ -30,6 +33,8 @@ class UpdateSnapshot:
     online: frozenset[str] = frozenset()
     link_prefix: str = ""
     covered: frozenset[str] = frozenset()
+    whitelist_available: bool = False
+    whitelist_history: frozenset[str] = frozenset()
 
     def authorized_frame(self, username: str, auth_token: str) -> bytes | None:
         user = self.users.get(username)
@@ -49,6 +54,10 @@ class UpdateSnapshot:
                 wl_enabled=bool(user["enabled_wl"]),
                 time=user["expires_at"],
                 online=username in self.online,
+                show_whitelist=(
+                    self.whitelist_available or user["wl_used"] > 0
+                    or wl_up > 0 or wl_down > 0 or username in self.whitelist_history
+                ),
                 bandwidth=UserInfoBandwidth(
                     total=UserInfoBandwidthTotal(upload=up, download=down, total=up + down),
                     wl_total=UserInfoBandwidthTotal(
@@ -151,6 +160,10 @@ class UpdateService(BaseService):
                     total = totals.setdefault(username, [0, 0, 0, 0])
                     total[offset] += up
                     total[offset + 1] += down
+        available = whitelist_configured(self.cfg.snapshot())
+        history: frozenset[str] = (
+            frozenset() if available else frozenset(await self.db.whitelist_history_users(covered))
+        )
         return UpdateSnapshot(
             users,
             {},
@@ -162,6 +175,8 @@ class UpdateService(BaseService):
             ),
             "",
             covered,
+            available,
+            history,
         )
 
     async def close(self) -> None:

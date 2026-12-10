@@ -15,6 +15,8 @@ from errors import ValidationError
 from regexes import BROWSER_UA
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from quart import Response
 
     from config import AppConfig
@@ -129,9 +131,12 @@ def isusername(s: str) -> bool:
     return bool(_USERNAME_RE.fullmatch(s))
 
 
-def ok(msg: str | None = None, code: int = 200, obj: JsonifyValue = None) -> tuple[Response, int]:
+def ok(
+    msg: str | None = None, code: int = 200, obj: JsonifyValue = None,
+    *, extra: Mapping[str, JsonifyValue] | None = None,
+) -> tuple[Response, int]:
     """Internal helper function to return a successful Response."""
-    return _response(True, msg, code, obj)
+    return _response(True, msg, code, obj, extra=extra)
 
 
 def err(msg: str | None = None, code: int = 400, obj: JsonifyValue = None) -> tuple[Response, int]:
@@ -139,10 +144,13 @@ def err(msg: str | None = None, code: int = 400, obj: JsonifyValue = None) -> tu
     return _response(False, msg, code, obj)
 
 
-def _response(success: bool, msg: str | None, code: int, obj: JsonifyValue) -> tuple[Response, int]:
+def _response(
+    success: bool, msg: str | None, code: int, obj: JsonifyValue,
+    *, extra: Mapping[str, JsonifyValue] | None = None,
+) -> tuple[Response, int]:
     from quart import current_app, jsonify
 
-    body: dict[str, JsonifyValue] = {"success": success, "msg": msg, "obj": obj}
+    body: dict[str, JsonifyValue] = {**(extra or {}), "success": success, "msg": msg, "obj": obj}
     cfg: AsyncConfig[AppConfig] | None = current_app.extensions.get("response_config")
     if cfg is not None:
         strings = cfg.view().get("funny_strings")

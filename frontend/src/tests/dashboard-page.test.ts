@@ -85,6 +85,36 @@ function setup() {
 }
 
 describe('dashboard page', () => {
+  it('omits whitelist bonus details when the account hides whitelist presentation', async () => {
+    vi.useFakeTimers();
+    const { loaded, sendUpdate, request, input, click } = setup();
+    await loaded();
+    sendUpdate({ ...stats, show_whitelist: false });
+    await vi.advanceTimersByTimeAsync(2000);
+    input('bonusInput').value = 'GIFT';
+    request.mockResolvedValueOnce(ok({ days: 7, gb: 2, wl_gb: 5 }));
+    click('btnApply');
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('bonusMsg')).textContent).toContain('+2 gb_unit');
+    });
+    expect(required(document.getElementById('bonusMsg')).textContent).not.toContain('gb_wl');
+  });
+  it('switches every whitelist element together on live updates', async () => {
+    vi.useFakeTimers();
+    const { loaded, sendUpdate } = setup();
+    await loaded();
+    const nodes = [...document.querySelectorAll<HTMLElement>('[data-whitelist]')];
+    expect(nodes).toHaveLength(2);
+    expect(nodes.every((node) => !node.hidden)).toBe(true);
+    sendUpdate({ ...stats, show_whitelist: false });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(nodes.every((node) => node.hidden)).toBe(true);
+    expect(required(document.getElementById('statEnabled')).textContent).not.toContain('wl_suffix');
+    sendUpdate({ ...stats, show_whitelist: true });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(nodes.every((node) => !node.hidden)).toBe(true);
+    expect(required(document.getElementById('statEnabled')).textContent).toContain('wl_suffix');
+  });
   it('masks credentials, enforces slot controls and resets the selected device without logout', async () => {
     const { request, click, loaded } = setup();
     await loaded();

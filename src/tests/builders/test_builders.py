@@ -60,6 +60,17 @@ def _lang(description: dict[str, dict[str, str]] = DESC) -> LangConfig:
     return doc
 
 
+def test_hidden_whitelist_omits_even_an_exhausted_quota() -> None:
+    description = build_description(
+        _lang(), "Alice", "en", _bandwidth(), status=True, statusTime=True,
+        ts=0, bw_limit=5, bw_used=1, wl_limit=1, wl_used=2_000_000_000,
+        show_whitelist=False,
+    )
+    assert " wl " not in description
+    assert "bw " in description
+    assert "{" not in description
+
+
 def test_description_fills_active_and_disabled_slots() -> None:
     active = build_description(
         _lang(),
@@ -666,6 +677,29 @@ async def test_subscription_json_respects_profile_eligibility(
     assert link_response.headers["Cache-Control"] == "private, no-store"
     links = base64.b64decode(await link_response.get_data()).decode("utf-8").splitlines()
     assert [urllib.parse.unquote(link.rsplit("#", 1)[1]).strip() for link in links] == expected_names
+
+
+@pytest.mark.asyncio
+async def test_subscription_config_changes_bypass_cached_whitelist_description() -> None:
+    subscription = _subscription(user={"wl_limit_gb": 5})
+    subscription.bandwidth_svc.show_whitelist.return_value = False
+    first, status = await get_subscription(
+        subscription, token="tok", lang="en", ua="v2ray", force_json="",
+    )
+    assert status == 200
+    desc = base64.b64decode(first.headers["announce"].removeprefix("base64:")).decode()
+    assert " wl " not in desc
+    await get_subscription(subscription, token="tok", lang="en", ua="v2ray", force_json="")
+    assert subscription.bandwidth_svc.show_whitelist.await_count == 1
+    subscription.res.cfg.snapshot.return_value = config_mock(subscription_config()).snapshot()
+    subscription.bandwidth_svc.show_whitelist.return_value = True
+    updated, status = await get_subscription(
+        subscription, token="tok", lang="en", ua="v2ray", force_json="",
+    )
+    assert status == 200
+    desc = base64.b64decode(updated.headers["announce"].removeprefix("base64:")).decode()
+    assert " wl " in desc
+    assert subscription.bandwidth_svc.show_whitelist.await_count == 2
 
 
 @pytest.mark.asyncio

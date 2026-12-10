@@ -106,11 +106,13 @@ class PublicRoutingMixin(PublicFeatureMixin):
             return
         await self._defer(interaction)
         lang = self.get_lang(interaction.user.id)
-        await self.username(interaction)
+        username = await self.username(interaction)
+        show_whitelist = await self.sub.bandwidth_svc.show_whitelist(username)
         index = 0 if lang == "en" else 1
         obj = {
             profile["name"][index]: profile["description"][index]
             for profile in self.cfg.view()["profiles"].values()
+            if show_whitelist or not profile.get("whitelist", False)
         }
         lines: list[str] = []
         for name, desc in obj.items():

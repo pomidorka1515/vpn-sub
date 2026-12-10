@@ -46,18 +46,26 @@ class AdminUserEditingMixin(AdminFeatureMixin):
             else:
                 days_left = "N/A"
                 date = "N/A"
+            wl_status_line = f"Статус WL: {wl_status}\n" if info.show_whitelist else ""
+            wl_monthly_line = (
+                f"Трафик WL в этом месяце: {wl_monthly or '0'} MB / {wl_limit} GB\n"
+                if info.show_whitelist else ""
+            )
+            wl_total_line = (
+                f"WL Upload: {wl_up} MB | Download: {wl_down} MB\n" if info.show_whitelist else ""
+            )
             text = (
                 f"ℹ️ <b>Информация о <code>{username}</code></b>\n\n"
                 f"Имя: <code>{displayname}</code>\n"
                 f"Статус: {status}\n"
-                f"Статус WL: {wl_status}\n"
+                f"{wl_status_line}"
                 f"В сети: {online}\n"
                 f"Трафик в этом месяце: {monthly or '0'} MB / {limit} GB\n"
-                f"Трафик WL в этом месяце: {wl_monthly or '0'} MB / {wl_limit} GB\n"
+                f"{wl_monthly_line}"
                 f"Дата окончания: {date}\n"
                 f"Дней осталось: {days_left}\n"
                 f"Upload: {up} MB | Download: {down} MB\n"
-                f"WL Upload: {wl_up} MB | Download: {wl_down} MB\n"
+                f"{wl_total_line}"
                 f"Отпечаток: <code>{fingerprint}</code>\n"
             )
             markup = types.InlineKeyboardMarkup(row_width=2)
@@ -111,6 +119,7 @@ class AdminUserEditingMixin(AdminFeatureMixin):
 
     async def _cb_edit_user_options(self, chat_id: int, username: str) -> None:
         has_web_account = bool(await self.sub.user_svc.get_external_username(username))
+        show_whitelist = await self.sub.bandwidth_svc.show_whitelist(username)
         # The opaque token binds every downstream action to this target and menu,
         # without putting potentially long usernames in Telegram callback data.
         generation = token_hex(8)
@@ -124,12 +133,14 @@ class AdminUserEditingMixin(AdminFeatureMixin):
             types.InlineKeyboardButton(
                 "📊 Месячный лимит", callback_data=f"edit_limit:{generation}"
             ),
-            types.InlineKeyboardButton(
-                "🌍 Использовано WL", callback_data=f"edit_wl_used:{generation}"
-            ),
-            types.InlineKeyboardButton(
-                "🌍 Мес. лимит WL", callback_data=f"edit_wl_limit:{generation}"
-            ),
+            *([
+                types.InlineKeyboardButton(
+                    "🌍 Использовано WL", callback_data=f"edit_wl_used:{generation}"
+                ),
+                types.InlineKeyboardButton(
+                    "🌍 Мес. лимит WL", callback_data=f"edit_wl_limit:{generation}"
+                ),
+            ] if show_whitelist else []),
             types.InlineKeyboardButton("⏰ Срок", callback_data=f"edit_time:{generation}"),
             types.InlineKeyboardButton(
                 "🏷 Отображаемое имя", callback_data=f"edit_name:{generation}"

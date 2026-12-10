@@ -11,12 +11,14 @@ from weakref import WeakKeyDictionary
 
 from quart import Response
 
+from errors import NotFoundError
 from loggers import Logger
 from util import err
 
 from .browser import _browser_strings
 
 if TYPE_CHECKING:
+    from config import AppConfig
     from core import Subscription
     from custom_types import UserRecord
 
@@ -37,6 +39,7 @@ class _CachedResponse:
     headers: dict[str, str]
     expires_at: float
     authority: tuple[object, ...]
+    config: object
 
 
 _subscription_cache: WeakKeyDictionary[
@@ -161,7 +164,10 @@ def _cached_response(
     cached = cache.get(key)
     if cached is None:
         return None
-    if cached.expires_at <= time.monotonic() or cached.authority != _authority(authority):
+    if (
+        cached.expires_at <= time.monotonic() or cached.authority != _authority(authority)
+        or cached.config is not obj.res.cfg.snapshot()
+    ):
         del cache[key]
         return None
     cache.move_to_end(key)
@@ -174,6 +180,7 @@ async def _store_response(
     response: Response,
     status: int,
     authority: UserRecord,
+    config: AppConfig,
 ) -> tuple[Response, int]:
     cache = _subscription_cache.setdefault(obj, OrderedDict())
     body = await response.get_data()
@@ -190,6 +197,7 @@ async def _store_response(
         headers=dict(response.headers),
         expires_at=time.monotonic() + _SUBSCRIPTION_CACHE_TTL,
         authority=_authority(authority),
+        config=config,
     )
     cache.move_to_end(key)
     while len(cache) > _SUBSCRIPTION_CACHE_SIZE:
@@ -295,6 +303,11 @@ async def get_subscription(
     statusWl = bool(user["enabled_wl"])
     times = int(user["expires_at"])
     sub_name: str = cfg["sub_name"]
+    try:
+        show_whitelist = await obj.bandwidth_svc.show_whitelist(username, used=user["wl_used"])
+    except NotFoundError:
+        return _private_response(*err("Subscription changed; fetch again.", 401))
+    statusWl = statusWl and show_whitelist
 
     desc = f"base64:{
         base64.b64encode(
@@ -310,6 +323,7 @@ async def get_subscription(
                 bw_used=int(user['bw_used']),
                 wl_limit=int(user['wl_limit_gb']),
                 wl_used=int(user['wl_used']),
+                show_whitelist=show_whitelist,
             ).encode('utf-8')
         ).decode('utf-8')
     }"
@@ -378,7 +392,7 @@ async def get_subscription(
             ),
             200,
         )
-        return await _store_response(obj, cache_key, response, response_status, user)
+        return await _store_response(obj, cache_key, response, response_status, user, cfg)
 
     response, response_status = _private_response(
         Response(
@@ -399,4 +413,4 @@ async def get_subscription(
         ),
         200,
     )
-    return await _store_response(obj, cache_key, response, response_status, user)
+    return await _store_response(obj, cache_key, response, response_status, user, cfg)

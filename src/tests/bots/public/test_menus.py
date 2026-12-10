@@ -188,6 +188,24 @@ def _labels(markup: object) -> list[str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("visible", [False, True])
+async def test_profile_help_uses_account_whitelist_visibility(
+    routing: tuple[PublicTextRoutingMixin, MagicMock, MagicMock], visible: bool,
+) -> None:
+    mixin, telegram, subscription = routing
+    mixin.cfg = config_mock(subscription_config(profiles={
+        "fast": profile_config(name=["Fast", "Fast"], description=["regular", "regular"]),
+        "wl": profile_config(whitelist=True, name=["WL", "WL"], description=["Whitelist", "Whitelist"]),
+    }))
+    subscription.telegram_svc.get_username_telegram.return_value = "alice"
+    subscription.bandwidth_svc.show_whitelist.return_value = visible
+    await mixin._handle_help(_message("Help"), 42, "en")
+    text = telegram.send_message.call_args.args[1]
+    assert "Fast" in text
+    assert ("Whitelist" in text) is visible
+
+
+@pytest.mark.asyncio
 async def test_text_handlers_build_menus_and_prompts(
     routing: tuple[PublicTextRoutingMixin, MagicMock, MagicMock],
 ) -> None:

@@ -453,3 +453,6 @@ dialog.modal-overlay::backdrop {
     transform: rotate(360deg);
   }
 }
+[data-whitelist][hidden] {
+  display: none !important;
+}

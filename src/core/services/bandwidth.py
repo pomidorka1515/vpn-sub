@@ -10,6 +10,7 @@ from dacite import from_dict
 from custom_types import BandwidthInfo, BandwidthSnapshot
 from errors import PanelUnavailableError
 from sysutil import StateSnapshot
+from whitelist import whitelist_configured
 
 from ..common import BaseService
 
@@ -41,6 +42,23 @@ class BandwidthService(BaseService):
         if whitelist:
             return [self.whitelist_panel] if self.whitelist_panel else []
         return [panel for panel in self.panels if panel != self.whitelist_panel]
+
+    async def show_whitelist(
+        self, username: str, *, used: float | None = None, live: BandwidthInfo | None = None,
+    ) -> bool:
+        """Quotas/status alone are not stats; retained traffic keeps all WL UI visible."""
+        if whitelist_configured(self.cfg.snapshot()):
+            return True
+        if used is None:
+            used = (await self.user_svc.user(username))["wl_used"]
+        if used > 0:
+            return True
+        if live is None:
+            live = await self.bandwidth(username, whitelist=True)
+        return bool(
+            live.upload > 0 or live.download > 0
+            or await self.db.whitelist_history_users((username,))
+        )
 
     async def bandwidth(
         self,

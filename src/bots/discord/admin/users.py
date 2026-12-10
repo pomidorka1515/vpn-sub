@@ -212,18 +212,27 @@ class AdminUsersMixin(AdminFeatureMixin):
         status = "🟢 Включен" if typed.enabled else "🔴 Отключен"
         wl_status = "🟢 Включен" if typed.wl_enabled else "🔴 Отключен"
         online = "🟢 Да" if typed.online else "🔴 Нет"
+        wl_status_line = f"Статус WL: {wl_status}\n" if typed.show_whitelist else ""
+        wl_monthly_line = (
+            f"Трафик WL в этом месяце: {bandwidth.wl_monthly} MB / {bandwidth.wl_limit} GB\n"
+            if typed.show_whitelist else ""
+        )
+        wl_total_line = (
+            f"WL Upload: {wl_total.upload} MB | Download: {wl_total.download} MB\n"
+            if typed.show_whitelist else ""
+        )
         text = (
             f"ℹ️ **Информация о `{username}`**\n\n"
             f"Имя: `{typed.displayname}`\n"
             f"Статус: {status}\n"
-            f"Статус WL: {wl_status}\n"
+            f"{wl_status_line}"
             f"В сети: {online}\n"
             f"Трафик в этом месяце: {bandwidth.monthly} MB / {bandwidth.limit} GB\n"
-            f"Трафик WL в этом месяце: {bandwidth.wl_monthly} MB / {bandwidth.wl_limit} GB\n"
+            f"{wl_monthly_line}"
             f"Дата окончания: {date}\n"
             f"Дней осталось: {days_left}\n"
             f"Upload: {total.upload} MB | Download: {total.download} MB\n"
-            f"WL Upload: {wl_total.upload} MB | Download: {wl_total.download} MB\n"
+            f"{wl_total_line}"
             f"Отпечаток: `{typed.fingerprint}`\n"
         )
         view = discord.ui.View(timeout=None)
@@ -282,20 +291,21 @@ class AdminUsersMixin(AdminFeatureMixin):
                 style=discord.ButtonStyle.secondary,
             ),
         )
-        view.add_item(
-            discord.ui.Button(
-                label="🌍 Использовано WL",
-                custom_id=f"admin:edit:wl_used:{generation}",
-                style=discord.ButtonStyle.secondary,
-            ),
-        )
-        view.add_item(
-            discord.ui.Button(
-                label="🌍 Мес. лимит WL",
-                custom_id=f"admin:edit:wl_limit:{generation}",
-                style=discord.ButtonStyle.secondary,
-            ),
-        )
+        if await self.sub.bandwidth_svc.show_whitelist(username):
+            view.add_item(
+                discord.ui.Button(
+                    label="🌍 Использовано WL",
+                    custom_id=f"admin:edit:wl_used:{generation}",
+                    style=discord.ButtonStyle.secondary,
+                ),
+            )
+            view.add_item(
+                discord.ui.Button(
+                    label="🌍 Мес. лимит WL",
+                    custom_id=f"admin:edit:wl_limit:{generation}",
+                    style=discord.ButtonStyle.secondary,
+                ),
+            )
         view.add_item(
             discord.ui.Button(
                 label="⏰ Срок",

@@ -237,4 +237,7 @@ class AsyncAccountRoutes(AsyncWebApiMixin):
             return err("'days' must be an integer")
         days = max(1, min(days, 90))
         snapshots = await self.sub.bandwidth_svc.get_bw_history(username, days)
-        return ok(obj=[asdict(s) for s in snapshots])
+        return ok(
+            obj=[asdict(s) for s in snapshots],
+            extra={"show_whitelist": await self.sub.bandwidth_svc.show_whitelist(username)},
+        )

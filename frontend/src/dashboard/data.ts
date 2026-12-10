@@ -6,6 +6,7 @@ export interface Stats {
   online: boolean;
   enabled: boolean;
   wl_enabled: boolean;
+  show_whitelist?: boolean;
   time: number;
   bandwidth: {
     total: Traffic;
@@ -46,6 +47,7 @@ export function parseStats(value: unknown): Stats | null {
     typeof value['online'] !== 'boolean' ||
     typeof value['enabled'] !== 'boolean' ||
     typeof value['wl_enabled'] !== 'boolean' ||
+    (value['show_whitelist'] !== undefined && typeof value['show_whitelist'] !== 'boolean') ||
     typeof value['time'] !== 'number' ||
     !Number.isFinite(value['time'])
   )
@@ -56,6 +58,7 @@ export function parseStats(value: unknown): Stats | null {
     online: value['online'],
     enabled: value['enabled'],
     wl_enabled: value['wl_enabled'],
+    ...(typeof value['show_whitelist'] === 'boolean' ? { show_whitelist: value['show_whitelist'] } : {}),
     time: value['time'],
     bandwidth: {
       total: b['total'],

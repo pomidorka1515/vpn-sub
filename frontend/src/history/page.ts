@@ -430,6 +430,9 @@ export function initHistory(doc: Document = document, browser: Window = window):
         setLoading(false);
         return;
       }
+      doc.querySelectorAll<HTMLElement>('[data-whitelist]').forEach((node) => {
+        node.hidden = res['show_whitelist'] === false;
+      });
       const filled = selectSamples(samples, days);
       lastData = filled;
       renderCharts(filled);

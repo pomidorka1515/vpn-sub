@@ -164,6 +164,7 @@ def services() -> MagicMock:
     for method in ("apply_bonus_code", "add_code", "delete_code", "get_code", "list_code"):
         setattr(sub.code_svc, method, AsyncMock())
     sub.bandwidth_svc = MagicMock()
+    sub.bandwidth_svc.show_whitelist = AsyncMock(return_value=True)
     sub.bandwidth_svc.get_bw_history = AsyncMock(
         return_value=[BandwidthSnapshot(ts=1, up=10, down=20, wl_up=1, wl_down=2)],
     )

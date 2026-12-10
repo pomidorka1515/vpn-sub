@@ -4,6 +4,7 @@ import time
 from typing import TYPE_CHECKING
 
 from bots.discord.composition import PublicFeatureMixin
+from bots.presentation import presentation_template
 from util import fmt_bytes, fmt_timestamp
 
 if TYPE_CHECKING:
@@ -23,7 +24,7 @@ class PublicSubscriptionMixin(PublicFeatureMixin):
 
     def _info_text(self, lang: str, obj: AccountInfo) -> str | None:
         t = self.TEXTS[lang]
-        template = t.get("info_text")
+        template = presentation_template(t, "info_text", obj.show_whitelist)
         if not template:
             return None
         daystext = t["days_word"]

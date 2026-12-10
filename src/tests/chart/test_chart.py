@@ -7,6 +7,8 @@ from PIL import Image
 from chart import bandwidth_chart, leaderboard_chart
 from custom_types import BandwidthSnapshot
 
+__all__: list[str] = []
+
 if TYPE_CHECKING:
     import io
 
@@ -39,6 +41,12 @@ def _png(buf: io.BytesIO | None, size: tuple[int, int]) -> Image.Image:
 
 def test_bandwidth_chart_empty_returns_none() -> None:
     assert bandwidth_chart([], lang=_LANG) is None
+
+
+def test_hidden_whitelist_chart_needs_no_whitelist_label_and_has_one_panel() -> None:
+    lang = {key: value for key, value in _LANG.items() if key != "whitelist_traffic"}
+    snaps = [BandwidthSnapshot(ts=1_700_000_000, up=1, down=2)]
+    _png(bandwidth_chart(snaps, lang=lang, show_whitelist=False), (1400, 660 + 24))
 
 
 def test_bandwidth_chart_returns_png() -> None:

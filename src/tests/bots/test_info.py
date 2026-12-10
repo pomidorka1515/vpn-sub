@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Unpack
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,7 @@ from tests.support.subscriptions import close_subscription, make_subscription
 from tests.support.telegram import subscription_mock, telegram_mock
 
 if TYPE_CHECKING:
+    from config import Config, LangConfig
     from db import Database
     from tests.support.contracts import UserInfoOverrides
 
@@ -34,6 +36,7 @@ INFO_TEXTS = {
             "Fingerprint: <code>{fingerprint}</code>"
         ),
         "unlimited": "Unlimited",
+        "info_text_no_whitelist": "{username}\nTotal downloaded: {total}\nThis month: {monthly}\n↑ {up} / ↓ {down}",
         "lifetime": "Lifetime",
         "days_word": "days",
     },
@@ -56,10 +59,13 @@ INFO_TEXTS = {
             "Отпечаток: <code>{fingerprint}</code>"
         ),
         "unlimited": "Безлимит",
+        "info_text_no_whitelist": "{username}\nСкачано за всё время: {total}\nВ этом месяце: {monthly}\n↑ {up} / ↓ {down}",
         "lifetime": "Навсегда",
         "days_word": "дней",
     },
 }
+
+__all__: list[str] = []
 
 
 @pytest.fixture
@@ -115,6 +121,24 @@ def _info(**overrides: Unpack[UserInfoOverrides]) -> UserInfo:
         online=payload["online"],
         bandwidth=payload["bandwidth"],
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lang", ["en", "ru"])
+async def test_hidden_whitelist_uses_complete_localized_info_without_any_mentions(
+    info_mixin: tuple[PublicSubscriptionMixin, MagicMock, MagicMock],
+    language: Config[LangConfig], lang: str,
+) -> None:
+    mixin, telegram, subscription = info_mixin
+    mixin.TEXTS = language.view()["publicbot"]
+    subscription.telegram_svc.get_info_telegram.return_value = replace(_info(), show_whitelist=False)
+    await mixin.send_info(7, 42, lang)
+    text = telegram.send_message.call_args.args[1]
+    assert "WL" not in text
+    assert "whitelist" not in text.lower()
+    assert "127.76 GB" in text
+    assert "edge" in text
+    assert "{" not in text
 
 
 @pytest.mark.asyncio

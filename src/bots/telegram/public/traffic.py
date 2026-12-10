@@ -6,6 +6,7 @@ from typing import cast
 
 from telebot import types
 
+from bots.presentation import presentation_template
 from chart import bandwidth_chart
 from errors import AppError
 from util import fmt_bytes, format_usage, truncate_utf8
@@ -90,7 +91,7 @@ class PublicTrafficMixin(PublicFeatureMixin):
                 t["unlimited"],
             )
 
-            text = t["chart_text"].format(
+            text = presentation_template(t, "chart_text", info.show_whitelist).format(
                 days=days,
                 upload=upload_fmt,
                 download=download_fmt,
@@ -112,6 +113,7 @@ class PublicTrafficMixin(PublicFeatureMixin):
                 snapshots,
                 label=info.displayname,
                 lang=language["chart"][lang],
+                show_whitelist=info.show_whitelist,
             )
             if chart_img is not None:
                 await self.bot.send_photo(

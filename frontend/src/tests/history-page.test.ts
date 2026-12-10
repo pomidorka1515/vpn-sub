@@ -59,6 +59,23 @@ const sample = (day: number, up: number, down: number, wl_up = 0, wl_down = 0) =
 });
 
 describe('history page', () => {
+  it('uses the account visibility flag, not just traffic within the selected range', async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ success: true, obj: [], show_whitelist: false }))
+      .mockResolvedValueOnce(Response.json({ success: true, obj: [], show_whitelist: true }));
+    setup(request);
+    const card = required(document.querySelector<HTMLElement>('[data-whitelist]'));
+    await vi.waitFor(() => {
+      expect(required(document.getElementById('regEmpty')).textContent).toBe('no_data');
+    });
+    expect(card.hidden).toBe(true);
+    required(document.getElementById('btnRefresh')).click();
+    await vi.waitFor(() => {
+      expect(card.hidden).toBe(false);
+    });
+    expect(FakeChart.instances).toHaveLength(0);
+  });
   it('plots sorted regular and whitelist traffic separately and totals the selected samples', async () => {
     const request = vi
       .fn<typeof fetch>()

@@ -227,6 +227,15 @@ export function initUsers(
           const target = input(doc, id);
           const permission = USER_FIELD_PERMISSIONS[field] ?? '*';
           target.disabled = !can(permission) || (id === 'editExtUser' && !external.value);
+          if (id === 'editWlUsed' || id === 'editWlLimit') {
+            const hidden = user['show_whitelist'] === false;
+            const row = target.closest<HTMLElement>('.form-row');
+            if (row) {
+              row.setAttribute('data-whitelist', '');
+              row.hidden = hidden;
+            }
+            target.disabled ||= hidden;
+          }
           target.title = can(permission) ? '' : t('permission_missing').replace('{permission}', permission);
         }
         if (!edit.open) edit.showModal();
@@ -252,9 +261,11 @@ export function initUsers(
         row('display_name', user['displayname']) +
         row('fingerprint', user['fingerprint']) +
         trafficRow('total_traffic', bandwidth['total']) +
-        trafficRow('wl_total_traffic', bandwidth['wl_total']) +
+        (user['show_whitelist'] === false ? '' : trafficRow('wl_total_traffic', bandwidth['wl_total'])) +
         `<div class="info-row"><span class="info-label">${t('monthly_limit')}</span><span class="info-value">${limit(bandwidth['limit'])}</span></div>` +
-        `<div class="info-row"><span class="info-label">${t('wl_limit')}</span><span class="info-value">${limit(bandwidth['wl_limit'])}</span></div>` +
+        (user['show_whitelist'] === false
+          ? ''
+          : `<div class="info-row"><span class="info-label">${t('wl_limit')}</span><span class="info-value">${limit(bandwidth['wl_limit'])}</span></div>`) +
         row(
           'expires',
           typeof user['time'] === 'number' && user['time']

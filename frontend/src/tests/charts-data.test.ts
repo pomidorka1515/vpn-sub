@@ -83,6 +83,9 @@ describe('dashboard stats', () => {
   };
   it('requires complete, finite data even when the rest is valid', () => {
     expect(parseStats(stats)).toEqual(stats);
+    expect(parseStats({ ...stats, show_whitelist: false })?.show_whitelist).toBe(false);
+    expect(parseStats({ ...stats, show_whitelist: true })?.show_whitelist).toBe(true);
+    expect(parseStats({ ...stats, show_whitelist: 'false' })).toBeNull();
     for (const key of ['monthly', 'wl_monthly', 'limit', 'wl_limit'])
       expect(parseStats({ ...stats, bandwidth: { ...stats.bandwidth, [key]: Infinity } })).toBeNull();
     expect(parseStats({ ...stats, time: NaN })).toBeNull();

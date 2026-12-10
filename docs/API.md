@@ -191,6 +191,7 @@ Response (success):
         "fingerprint": "", // str, TLS fingerprint  
         "enabled": true, // bool, account active  
         "wl_enabled": true, // bool, active on whitelist locations  
+        "show_whitelist": true, // bool, show all whitelist presentation for this account
         "time": 0, // int, expiry unix timestamp (0 = unlimited)  
         "online": false, // bool  
         "bandwidth": {  
@@ -215,6 +216,12 @@ Response (error):
 // HTTP 404  
 {"success": false, "msg": "Unknown username", "obj": null}  
 ```  
+`show_whitelist` is presentation-only; the existing whitelist data fields remain in the API.
+It is true when the current config has a dedicated whitelist panel with configured
+inbounds and whitelist connection profiles, or the account has nonzero whitelist
+monthly usage, live counters, or retained history (regardless of the selected chart
+range). A quota or enabled status alone is not traffic. The decision is recomputed
+at runtime, including in live update batches, rather than fixed at startup.
   
 ---  
   
@@ -478,6 +485,7 @@ Response (success):
 {  
     "success": true,  
     "msg": null,  
+    "show_whitelist": true, // same account-wide presentation rule as /stats
     "obj": [  
         {  
             "ts": 1714000000,   // int, unix timestamp (UTC midnight of the day)  

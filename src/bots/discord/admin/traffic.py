@@ -70,9 +70,10 @@ class AdminTrafficMixin(AdminFeatureMixin):
 ├ Upload: {fmt_bytes(total.upload)}
 ├ Download: {fmt_bytes(total.download)}
 ├ Использовано: {used_str} / {limit_str}
-└ Процент: {percent_str}
+└ Процент: {percent_str}"""
 
-**WL трафик:**
+        if obj.show_whitelist:
+            text += f"""\n\n**WL трафик:**
 ├ Upload: {fmt_bytes(wl_total.upload)}
 ├ Download: {fmt_bytes(wl_total.download)}
 ├ Использовано: {wl_used_str} / {wl_limit_str}
@@ -83,6 +84,7 @@ class AdminTrafficMixin(AdminFeatureMixin):
             snapshots,
             label=obj.displayname,
             lang=self._chart_lang(),
+            show_whitelist=obj.show_whitelist,
         )
         if image is not None:
             image.seek(0)

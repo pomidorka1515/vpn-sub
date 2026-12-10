@@ -148,11 +148,17 @@ class PublicTextRoutingMixin(PublicFeatureMixin):
         )
 
     async def _handle_help(self, message: types.Message, uid: int, lang: str) -> None:
-        del uid
         t = self.TEXTS[lang]
         descriptions = ""
         conf = self.cfg.view()
+        username = await self.sub.telegram_svc.get_username_telegram(uid)
+        show_whitelist = (
+            await self.sub.bandwidth_svc.show_whitelist(username)
+            if isinstance(username, str) else False
+        )
         for profile in conf["profiles"].values():
+            if profile.get("whitelist", False) and not show_whitelist:
+                continue
             index = 0 if lang == "en" else 1
             profile_name = profile["name"][index]
             profile_desc = profile["description"][index]
