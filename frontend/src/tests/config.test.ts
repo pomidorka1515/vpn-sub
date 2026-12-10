@@ -24,6 +24,7 @@ describe('source-only anti-sharing policy', () => {
     expect(RESTART_KEYS).not.toContain('anti_sharing');
     expect(issues({})).toEqual([]);
     expect(issues({ enabled: false, multiplier: new ConfigNumber('3') })).toEqual([]);
+    expect(issues({ conflict_seconds: 121, poll_seconds: 60 })).toEqual([]);
   });
   it.each([
     null,
@@ -33,6 +34,7 @@ describe('source-only anti-sharing policy', () => {
     { poll_seconds: true },
     { poll_seconds: 0 },
     { poll_seconds: 60, conflict_seconds: 30 },
+    { conflict_seconds: 120 },
     { initial_ban_seconds: 90000 },
     { strike_reset_seconds: 60 },
     { extra: true },
@@ -46,6 +48,7 @@ describe('source-only anti-sharing policy', () => {
     required(document.querySelector<HTMLButtonElement>('[data-optional-add="anti_sharing"]')).click();
     const input = requiredInstance(document.getElementById('cfg-anti_sharing'), HTMLTextAreaElement);
     expect(input.value).toContain('"poll_seconds": 15');
+    expect(input.value).toContain('"conflict_seconds": 180');
     input.value = 'invalid';
     input.dispatchEvent(new Event('input'));
     expect(editor.draft['anti_sharing']).toBe('invalid');

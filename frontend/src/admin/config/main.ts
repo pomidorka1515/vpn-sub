@@ -316,7 +316,7 @@ export function createMainEditor(
       draft()[key] = {
         enabled: true,
         poll_seconds: 15,
-        conflict_seconds: 300,
+        conflict_seconds: 180,
         initial_ban_seconds: 3600,
         multiplier: 2,
         max_ban_seconds: 86400,

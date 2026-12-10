@@ -113,7 +113,7 @@ export function validateDraft(draft: ConfigObject): ValidationIssue[] {
     const policy = draft['anti_sharing'];
     const bounds: Record<string, [number, number, number]> = {
       poll_seconds: [5, 60, 15],
-      conflict_seconds: [30, 86400, 300],
+      conflict_seconds: [121, 86400, 180],
       initial_ban_seconds: [60, 604800, 3600],
       multiplier: [1, 10, 2],
       max_ban_seconds: [60, 2592000, 86400],

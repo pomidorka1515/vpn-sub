@@ -7,8 +7,10 @@ simultaneous connections. The detector separately validates detectable coverage.
 from __future__ import annotations
 
 import json
-from ipaddress import IPv6Address, ip_address
+from ipaddress import IPv6Address, ip_address, ip_network
 from typing import cast
+
+from config.security import SOURCE_FRESH_SECONDS
 
 __all__: list[str] = ["parse_node_conflicts", "source_coverage"]
 
@@ -18,7 +20,6 @@ _MAX_ENTRIES: int = 500_000
 _MAX_ENTRIES_PER_ROW: int = 256
 _MAX_TARGETS: int = 100_000
 _MAX_KEY_LENGTH: int = 256
-_FRESH_SECONDS: int = 120
 
 
 def parse_node_conflicts(
@@ -40,7 +41,7 @@ def parse_node_conflicts(
         raise invalid() from None
     # Keep IPs only within this call and only for selected emails. Do not stop
     # validating after a conflict: malformed data must make the poll unknown.
-    addresses: dict[str, set[str]] = {key: set() for key in targets}
+    networks: dict[str, tuple[set[str], set[str]]] = {key: (set(), set()) for key in targets}
     row_count = 0
     entry_count = 0
     node_count = 0
@@ -85,16 +86,21 @@ def parse_node_conflicts(
                         raise invalid() from None
                     if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
                         address = address.ipv4_mapped
-                    if now - timestamp > _FRESH_SECONDS:
+                    if now - timestamp > SOURCE_FRESH_SECONDS:
                         stale = True
                     elif (
                         address.is_global
                         and not address.is_multicast
                         and not (isinstance(address, IPv6Address) and address.is_site_local)
-                        and email in addresses
+                        and email in networks
                     ):
-                        addresses[email].add(str(address))
-    return {email: len(values) > 1 for email, values in addresses.items()}, stale
+                        family = 1 if isinstance(address, IPv6Address) else 0
+                        source = str(ip_network(f"{address}/64", strict=False)) if family else str(address)
+                        networks[email][family].add(source)
+    # One IPv4 network and one IPv6 network may be the same dual-stack device.
+    # There is no reliable association in this API, so require two networks of
+    # the same family rather than treating a mixed-family pair as a conflict.
+    return {email: any(len(family) > 1 for family in values) for email, values in networks.items()}, stale
 
 
 def source_coverage(payload: object, topology: object, *, now: int) -> tuple[str, ...]:
@@ -131,7 +137,7 @@ def source_coverage(payload: object, topology: object, *, now: int) -> tuple[str
         if enabled:
             heartbeat = node.get("lastHeartbeat")
             if (not guid or len(guid) > _MAX_KEY_LENGTH or node.get("status") != "online"
-                    or type(heartbeat) is not int or not 0 <= now - heartbeat <= _FRESH_SECONDS):
+                    or type(heartbeat) is not int or not 0 <= now - heartbeat <= SOURCE_FRESH_SECONDS):
                 raise ValueError("Unknown security source coverage") from None
             if guid in expected:
                 raise ValueError("Unknown security source coverage") from None
@@ -151,7 +157,7 @@ def source_coverage(payload: object, topology: object, *, now: int) -> tuple[str
                 raise ValueError("Unknown security source coverage") from None
             for entry in cast(list[object], entries):
                 timestamp = obj(entry).get("timestamp")
-                if type(timestamp) is int and 0 <= now - timestamp <= _FRESH_SECONDS:
+                if type(timestamp) is int and 0 <= now - timestamp <= SOURCE_FRESH_SECONDS:
                     fresh = True
         if not fresh:
             raise ValueError("Unknown security source coverage") from None

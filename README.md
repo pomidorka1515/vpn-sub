@@ -376,21 +376,34 @@ UI/API. Omitted fields use these defaults; durations are **seconds**:
 | --- | ---: | --- |
 | `enabled` | `true` | boolean |
 | `poll_seconds` | 15 | 5–60 |
-| `conflict_seconds` | 300 | 30–86,400, at least twice the poll interval |
+| `conflict_seconds` | 180 | 121–86,400, at least twice the poll interval |
 | `initial_ban_seconds` | 3,600 | 60–604,800 |
 | `multiplier` | 2 | integer 1–10 |
 | `max_ban_seconds` | 86,400 | 60–2,592,000; at least the initial duration |
 | `strike_reset_seconds` | 2,592,000 | 60–31,536,000; at least the ban cap |
 
-For a single slot, two distinct public IPs observed within the last 120 seconds
-across configured panels/nodes start a warning. IPv4-mapped IPv6 is normalized,
-and the same address on multiple nodes counts once. Different slots do not
-share a conflict timer. Uninterrupted valid polls must sustain the condition for
+For a single slot, two distinct public IPv4 addresses or two distinct public
+IPv6 /64 prefixes observed within the last 120 seconds across configured
+panels/nodes start a warning. IPv4 addresses are never grouped into subnets;
+IPv4-mapped IPv6 is normalized to IPv4. Multiple IPv6 addresses within the same
+/64 count once. One IPv4 address and one IPv6 /64 alone do not start a warning:
+they could belong to the same dual-stack device, and the panel cannot associate
+them reliably. This also means sharing between an IPv4-only and an IPv6-only
+client may go undetected. Different slots do not share a conflict timer.
+Uninterrupted valid polls must sustain the condition for
 the full conflict window before an account-wide ban disables **all** slots,
-including whitelist access. The pair of addresses need not stay the same.
+including whitelist access. The observed sources need not stay the same.
 Each violation increments one account strike; duration grows by the multiplier,
 capped at `max_ban_seconds`. Quiet strike histories reset independently of event
 retention. Resetting/deleting slots does not lift a ban or erase strikes.
+With the defaults, the first five bans last 1, 2, 4, 8, and 16 hours;
+the sixth and subsequent bans are capped at 24 hours until strikes reset.
+The conflict window must exceed the 120-second observation freshness window to
+avoid banning for a single one-way handover with no further old-source activity.
+Before upgrading, change any configured `conflict_seconds` of 120 or less to
+at least 121; otherwise configuration validation fails, including at startup.
+This safeguard does not eliminate false positives from repeated network changes,
+overlapping activity, or incorrect attribution timestamps.
 
 This implementation requires the timestamped **3x-ui v3.12** batch attribution
 API (`POST /panel/api/clients/clientIpsByGuid`) and readable node/inbound

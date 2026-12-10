@@ -68,7 +68,7 @@ class Harness:
         await self.sub.security_svc.poll(force=True)
 
     async def window(self) -> None:
-        for _ in range(20):
+        for _ in range(12):
             await self.poll()
 
 
@@ -127,7 +127,7 @@ async def test_cross_panel_window_bans_all_slots_and_expires_once(detector: Harn
 async def test_uncertainty_requires_new_full_window(detector: Harness, bad: str, monkeypatch: pytest.MonkeyPatch) -> None:
     h = detector
     await h.poll()
-    for _ in range(19):
+    for _ in range(11):
         await h.poll()
     if bad == "gap":
         await h.poll(31)
@@ -156,7 +156,7 @@ async def test_uncertainty_requires_new_full_window(detector: Harness, bad: str,
         h.bad = ""
         await h.poll()
     assert not (await h.sub.device_svc.security_status("alice"))["banned"]
-    for _ in range(19):
+    for _ in range(11):
         await h.poll()
     assert not (await h.sub.device_svc.security_status("alice"))["banned"]
     await h.poll()
@@ -177,6 +177,19 @@ async def test_clear_conflict_and_no_cross_slot_conflation(detector: Harness) ->
     assert await events(h.sub) == ["conflict_start", "conflict_clear"]
 
 
+async def test_ipv6_same_prefix_and_mixed_family_do_not_ban(detector: Harness) -> None:
+    h = detector
+    h.addresses = ["2001:4860:4860:1::1", "2001:4860:4860:1::2"]
+    await h.poll()
+    await h.window()
+    assert await events(h.sub) == []
+    assert not (await h.sub.device_svc.security_status("alice"))["banned"]
+    h.addresses.append("2001:4860:4860:2::1")
+    await h.poll()
+    await h.window()
+    assert (await h.sub.device_svc.security_status("alice"))["banned"]
+
+
 async def test_escalation_overrides_and_new_full_window(detector: Harness) -> None:
     h = detector
     await h.poll()
@@ -184,7 +197,7 @@ async def test_escalation_overrides_and_new_full_window(detector: Harness) -> No
     await h.sub.device_svc.lift_ban("alice")
     assert (await h.sub.device_svc.security_status("alice"))["strikes"] == 1
     await h.poll()
-    for _ in range(19):
+    for _ in range(11):
         await h.poll()
     assert not (await h.sub.device_svc.security_status("alice"))["banned"]
     await h.poll()
@@ -238,7 +251,7 @@ async def test_partial_enforcement_retry_and_audit_failure_do_not_repeat_strike(
 
 
 @pytest.mark.parametrize("policy", [{"enabled": 1}, {"poll_seconds": True}, {"poll_seconds": 0},
-    {"conflict_seconds": 30, "poll_seconds": 60}, {"initial_ban_seconds": 90000},
+    {"conflict_seconds": 30, "poll_seconds": 60}, {"conflict_seconds": 120}, {"initial_ban_seconds": 90000},
     {"strike_reset_seconds": 60}, {"multiplier": 11}, {"unknown": 1}])
 async def test_invalid_policy(policy: dict[str, JsonValue]) -> None:
     with pytest.raises(ValidationError):
@@ -246,6 +259,11 @@ async def test_invalid_policy(policy: dict[str, JsonValue]) -> None:
 
 
 async def test_capped_escalation_is_bounded() -> None:
+    assert SecurityPolicy.parse({}).conflict_seconds == 180
+    assert SecurityPolicy.parse({"conflict_seconds": 121, "poll_seconds": 60}).conflict_seconds == 121
+    assert [SecurityPolicy().ban_seconds(strike) for strike in range(1, 8)] == [
+        3600, 7200, 14400, 28800, 57600, 86400, 86400,
+    ]
     assert SecurityPolicy().ban_seconds(2**63 - 1) == 86400
     assert SecurityPolicy(multiplier=1).ban_seconds(2**63 - 1) == 3600
 
@@ -299,7 +317,7 @@ async def test_idle_strikes_reset_durably_and_next_violation_starts_at_one(detec
 async def test_inflight_rotation_rejects_old_generation_violation(detector: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     h = detector
     await h.poll()
-    for _ in range(19):
+    for _ in range(11):
         await h.poll()
 
     async def rotated(panel: XUiSession) -> tuple[object, object, object]:

@@ -12,11 +12,11 @@
     "properties": {
         "anti_sharing": {
             "type": "object", "additionalProperties": false,
-            "description": "Unverified source-only IP heuristic. All durations are seconds. Live changes reset conflict windows, never existing bans. conflict_seconds >= 2 * poll_seconds; initial_ban_seconds <= max_ban_seconds <= strike_reset_seconds.",
+            "description": "Unverified source-only network heuristic. All durations are seconds. Live changes reset conflict windows, never existing bans. conflict_seconds > 120 and >= 2 * poll_seconds; initial_ban_seconds <= max_ban_seconds <= strike_reset_seconds.",
             "properties": {
                 "enabled": {"type": "boolean", "default": true},
                 "poll_seconds": {"type": "integer", "minimum": 5, "maximum": 60, "default": 15},
-                "conflict_seconds": {"type": "integer", "minimum": 30, "maximum": 86400, "default": 300},
+                "conflict_seconds": {"type": "integer", "minimum": 121, "maximum": 86400, "default": 180},
                 "initial_ban_seconds": {"type": "integer", "minimum": 60, "maximum": 604800, "default": 3600},
                 "multiplier": {"type": "integer", "minimum": 1, "maximum": 10, "default": 2},
                 "max_ban_seconds": {"type": "integer", "minimum": 60, "maximum": 2592000, "default": 86400},

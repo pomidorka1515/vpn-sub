@@ -8,14 +8,16 @@ from typing import cast
 
 from errors import ValidationError
 
-__all__: list[str] = ["SecurityPolicy"]
+__all__: list[str] = ["SOURCE_FRESH_SECONDS", "SecurityPolicy"]
+
+SOURCE_FRESH_SECONDS: int = 120
 
 
 @dataclass(frozen=True, slots=True)
 class SecurityPolicy:
     enabled: bool = True
     poll_seconds: int = 15
-    conflict_seconds: int = 300
+    conflict_seconds: int = 180
     initial_ban_seconds: int = 3600
     multiplier: int = 2
     max_ban_seconds: int = 86400
@@ -29,7 +31,7 @@ class SecurityPolicy:
         defaults = cls()
         bounds = {
             "poll_seconds": (5, 60, defaults.poll_seconds),
-            "conflict_seconds": (30, 86400, defaults.conflict_seconds),
+            "conflict_seconds": (SOURCE_FRESH_SECONDS + 1, 86400, defaults.conflict_seconds),
             "initial_ban_seconds": (60, 604800, defaults.initial_ban_seconds),
             "multiplier": (1, 10, defaults.multiplier),
             "max_ban_seconds": (60, 2592000, defaults.max_ban_seconds),

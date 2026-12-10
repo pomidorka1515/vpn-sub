@@ -19,6 +19,7 @@ def test_union_is_per_slot_and_normalizes_across_panels() -> None:
             "alice": [
                 {"ip": "::ffff:8.8.8.8", "timestamp": 1000},
                 {"ip": "2001:4860:4860::8888", "timestamp": 880},
+                {"ip": "8.8.8.9", "timestamp": 1000},
             ],
         }}},
     ]
@@ -26,6 +27,31 @@ def test_union_is_per_slot_and_normalizes_across_panels() -> None:
     assert conflicts == {"alice": True, "bob": False, "carol": False}
     assert not stale
     assert "8.8.8.8" not in repr((conflicts, stale))
+
+
+@pytest.mark.parametrize(("ips", "conflict"), [
+    (["8.8.8.8", "8.8.8.9"], True),  # IPv4 is never bucketed.
+    (["8.8.8.8", "::ffff:8.8.8.8"], False),
+    (["2001:4860:4860:1::1", "2001:4860:4860:1::2"], False),
+    (["2001:4860:4860:1::1", "2001:4860:4860:2::1"], True),  # Same /48, different /64.
+    (["8.8.8.8", "2001:4860:4860:1::1"], False),
+    (["8.8.8.8", "8.8.8.9", "2001:4860:4860:1::1"], True),
+    (["8.8.8.8", "2001:4860:4860:1::1", "2001:4860:4860:2::1"], True),
+])
+def test_network_grouping_and_conservative_dual_stack(ips: list[str], conflict: bool) -> None:
+    payload: object = {"success": True, "obj": {"node": {"alice": [
+        {"ip": ip, "timestamp": 1000} for ip in ips
+    ]}}}
+    assert parse_node_conflicts([payload], {"alice"}, now=1000) == ({"alice": conflict}, False)
+
+
+def test_handover_old_source_expires_at_freshness_boundary() -> None:
+    payload: object = {"success": True, "obj": {"node": {"alice": [
+        {"ip": "8.8.8.8", "timestamp": 1000},
+        {"ip": "8.8.8.9", "timestamp": 1120},
+    ]}}}
+    assert parse_node_conflicts([payload], {"alice"}, now=1120) == ({"alice": True}, False)
+    assert parse_node_conflicts([payload], {"alice"}, now=1121) == ({"alice": False}, True)
 
 
 def test_freshness_public_addresses_and_ipv6_deduplication() -> None:
