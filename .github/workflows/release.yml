@@ -512,7 +512,6 @@ jobs:
             --nofollow-import-to=_md5 \
             --nofollow-import-to=_interpreters \
             --nofollow-import-to=_interpqueues \
-            --nofollow-import-to=_posixshmem \
             --nofollow-import-to=csv \
             --nofollow-import-to=_csv \
             --nofollow-import-to=statistics \
